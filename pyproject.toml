@@ -25,6 +25,8 @@ test = ["pytest>=7", "fastapi>=0.110", "uvicorn>=0.29", "httpx>=0.27", "tomli>=2
 
 [project.urls]
 Homepage = "https://neurotitan.in/cost"
+Source = "https://github.com/NeuroTitan-Hub/yaptax"
+Issues = "https://github.com/NeuroTitan-Hub/yaptax/issues"
 
 [project.scripts]
 yaptax = "yaptax.cli:main"
