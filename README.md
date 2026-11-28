@@ -7,7 +7,7 @@
 Everything runs on your machine. Your text is never uploaded.
 
 ```
-pip install yaptax          # once released; until then: pip install git+https://github.com/NeuroTitan-Hub/yaptax
+pip install yaptax
 yaptax measure prompts.jsonl
 ```
 
@@ -48,7 +48,7 @@ That is `examples/support.jsonl`, ten short customer-support messages.
 Measuring is step one. The router is step two: an OpenAI-compatible endpoint that sends each request to the cheapest model you allow for its language, and shows what that saved.
 
 ```
-pip install "yaptax[router]"   # once released; until then: pip install "yaptax[router] @ git+https://github.com/NeuroTitan-Hub/yaptax"
+pip install "yaptax[router]"
 yaptax demo --open
 ```
 
@@ -63,7 +63,7 @@ yaptax demo --open
 | Arabic | mistral-nemo | 24% |
 | Amharic, English | qwen3 (baseline) | 0% |
 
-For real traffic, write a config with your models, your prices and your keys (see [`examples/router.toml`](examples/router.toml)), then:
+For real traffic, write a config with your models, your prices and your keys (see [`examples/router.toml`](https://github.com/NeuroTitan-Hub/yaptax/blob/main/examples/router.toml)), then:
 
 ```
 yaptax router --config router.toml
