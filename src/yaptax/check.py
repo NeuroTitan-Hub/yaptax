@@ -8,6 +8,14 @@ from __future__ import annotations
 from . import detect, index
 
 
+def tok_name(tok_id: str) -> str:
+    """`o200k` (GPT-4o, GPT-4.1, GPT-5, o3): the tokenizer id plus the models that use it, from the Index."""
+    for t in index.load()["tokenizers"]:
+        if t["id"] == tok_id:
+            return f"`{tok_id}` ({t['models']})"
+    return f"`{tok_id}`"
+
+
 def _best(row: dict, toks: list[str]) -> str:
     """Tokenizer with the fewest tokens on this language's text (first one wins a tie)."""
     return min(toks, key=lambda t: row["by_tokenizer"][t]["tokens"])
@@ -74,7 +82,7 @@ def render(res: dict, toks: list[str], spend: float | None = None, title: str | 
     L: list[str] = [f"# {title or 'Language Cost Check'}", ""]
     L.append(
         f"We counted {sum(r['records'] for r in a['rows']):,} prompts in {len(a['rows'])} language(s) on "
-        f"`{cur}`, the tokenizer you use today. They came to **{s['tokens']:,} tokens**. The same meaning in English "
+        f"{tok_name(cur)}, the tokenizer you use today. They came to **{s['tokens']:,} tokens**. The same meaning in English "
         f"would take about {s['english_equivalent']:,}, so about **{s['extra_tokens']:,} tokens ({s['tax_share']:.0%}) "
         "are language tax**."
     )
@@ -85,9 +93,9 @@ def render(res: dict, toks: list[str], spend: float | None = None, title: str | 
         tax = f"{r['tax_pct']:.0%}" if r["tax_pct"] is not None else "not scored"
         name = r["name"] if r["code"] == detect.UNKNOWN else f"{r['name']} ({r['code']})"
         if r["best"] == cur:
-            best = f"`{cur}` (already the fewest)"
+            best = "already the fewest"
         else:
-            best = f"`{r['best']}`, {r['cut']:.0%} fewer tokens"
+            best = f"{tok_name(r['best'])}, {r['cut']:.0%} fewer tokens"
         L.append(f"| {name} | {r['records']:,} | {r['tokens']:,} | {tax} | {best} |")
     if a["spend"]:
         sv = a["savings"]
@@ -111,7 +119,7 @@ def render(res: dict, toks: list[str], spend: float | None = None, title: str | 
     L += ["", "## What this does not tell you", ""]
     notes = [
         "Fewer tokens is not a cheaper model, and not a better answer. Prices and quality differ.",
-        f"Only these tokenizers were compared: {', '.join('`' + t + '`' for t in toks)}.",
+        f"Only these tokenizers were compared: {', '.join(tok_name(t) for t in toks)}.",
         "Language tax uses the Index's average ratio per language, measured on 1,012 FLORES-200 sentences. "
         "Your own text can differ.",
     ]

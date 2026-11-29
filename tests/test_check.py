@@ -70,7 +70,7 @@ def test_render_with_spend_and_title():
     md = check.render(res, toks, spend=2000, title="Check for Acme")
     assert "# Check for Acme" in md
     assert "## Rough savings" in md and "a month" in md
-    assert "`o200k`" in md and "fewer tokens" in md
+    assert "`o200k` (GPT-4o" in md and "fewer tokens" in md
 
 
 def test_cli_check_writes_file(tmp_path, capsys):
