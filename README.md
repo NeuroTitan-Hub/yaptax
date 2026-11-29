@@ -34,9 +34,12 @@ That is `examples/support.jsonl`, ten short customer-support messages.
 | `yaptax measure FILE --lang hi` | Treat every record as one language |
 | `yaptax measure FILE --tokenizers o200k,qwen3` | Choose tokenizers (see below) |
 | `yaptax measure FILE --json` | Machine-readable output |
+| `yaptax check FILE --spend 2000 --out check.md` | Short markdown Language Cost Check: tokens per language, language tax, fewest-token tokenizer per language, rough savings range. First tokenizer in `--tokenizers` is the model you use today |
 | `yaptax ratios Tamil` | The Index's ratios for one language, on all 8 tokenizers |
 | `yaptax demo --open` | The router on a fake provider, with a live savings dashboard (needs `yaptax[router]`) |
 | `yaptax router --config router.toml` | The router in front of your real models, with your own keys |
+| `yaptax quality --config router.toml prompts.jsonl --judge MODEL --rules rules.toml` | Do the cheaper models answer as well, per language? Writes `allow` rules for the router (needs `yaptax[router]`) |
+| `yaptax quality --demo` | The quality report on the fake provider: no keys, nothing paid |
 
 **Input:** `.jsonl`, `.json`, `.csv`, `.tsv`, or plain text with one prompt per line (`-` reads stdin).
 - Text is taken from a `text`, `prompt`, `content`, `input`, `message`, `query` or `question` field, or from chat `messages`. Use `--text-field` for another name.
@@ -79,12 +82,30 @@ How it decides:
 - **Language:** the `x-yaptax-lang` header if you send one; otherwise a guess from the user's text.
 - **Cost:** for each allowed model, input tokens on its tokenizer times its input price, plus an expected answer length on its tokenizer times its output price. OpenAI's tokenizers are counted exactly; others are estimated from the Language Cost Index. It picks the cheapest. On a tie it stays on your baseline.
 - **Pinning:** send a configured model name instead of `yaptax-auto` and the router uses that model, logging it like any other request.
-- **Safety:** per-language `allow`/`deny` rules (from an audit of answer quality). If the chosen model is down (5xx), it retries on your baseline.
+- **Safety:** per-language `allow`/`deny` rules, written for you by `yaptax quality` (below). If the chosen model is down (5xx), it retries on your baseline.
 - **Accounting:** the actual cost uses the provider's reported usage. The baseline cost is an estimate of the same request on your baseline, with the answer converted to its tokenizer using the Index ratios.
 - **Privacy:** the log keeps language, models, token counts, costs and timing. No prompt or answer text, and keys stay in your environment.
 - **Endpoints:** `POST /v1/chat/completions` (streaming supported), `GET /v1/models`, `GET /stats`, and the dashboard at `/`.
 
-What it doesn't do yet: judge answer quality by itself (use per-language rules), or route by latency.
+What it doesn't do yet: route by latency, or re-check quality on live traffic by itself (run `yaptax quality` again when models or prompts change).
+
+### Quality check: cheaper, but as good?
+
+Fewer tokens only helps if the answers stay good. `yaptax quality` sends the same prompts to your baseline and to each cheaper model the router may use, then checks every candidate, language by language:
+
+```
+pip install "yaptax[router]"
+yaptax quality prompts.jsonl --config router.toml --judge gpt-4o --rules rules.toml --pairs pairs.jsonl
+```
+
+- **Answered:** a real reply, no error. Reasoning models get room to think (`--max-tokens`, default 2048), or turn thinking off the way your app does (`--reasoning-effort none`).
+- **Right language:** the reply is in the prompt's writing system, and a Spanish or Hindi question did not get an English reply.
+- **Not worse:** a judge model compares the two answers twice, with the order swapped, and only "better or tie" in both orders counts. Results come with 95% intervals, because 20 prompts is a first check, not proof.
+- **Cost:** what each answer really cost, from the provider's own token counts and your prices. Candidates that are not cheaper are skipped, so no judge calls are spent on them.
+
+It writes a markdown report and `[languages.xxx] allow = [...]` rules: paste them into `router.toml` and the router only uses models that passed for that language. `pairs.jsonl` holds every prompt with both answers, for you to read; it stays on your machine. Try the report first with `yaptax quality --demo`.
+
+The judge is a model, not a person, and the language check cannot tell Hindi from Marathi. Read some pairs yourself before trusting a pass.
 
 ## Free Language Cost Check
 
