@@ -6,6 +6,8 @@
     yaptax check prompts.jsonl --spend 2000      a short markdown Language Cost Check you can share
     yaptax ratios Tamil                          the Index's ratios for one language
     yaptax demo                                  the router on a fake provider, with a live savings dashboard
+    yaptax quality --config router.toml prompts.jsonl --judge gpt-4o
+                                                 do cheaper models answer as well, per language? writes rules
     yaptax router --config router.toml           the router in front of your real models (your own keys)
 
 Everything runs on your machine. Your text is never uploaded.
@@ -291,12 +293,34 @@ def main(argv: list[str] | None = None) -> int:
     de.add_argument("--no-serve", action="store_true", help="print the summary and exit")
     de.add_argument("--open", action="store_true", help="open the dashboard in your browser")
 
+    q = sub.add_parser("quality", help="check that cheaper models answer as well, per language, and write router rules")
+    q.add_argument("file", nargs="?", help="prompts (.jsonl, .json, .csv, .tsv or text); not needed with --demo")
+    q.add_argument("--config", help="router TOML file: the baseline and candidate models, prices and key variables")
+    q.add_argument("--judge", help="a model name from the config that compares answers (best: one not being compared)")
+    q.add_argument("--per-language", type=int, default=20, help="prompts tested per language (default %(default)s)")
+    q.add_argument("--min-pass", type=float, default=0.9,
+                   help="share of prompts the judge must rate 'not worse' for a pass (default %(default)s)")
+    q.add_argument("--system", help="system prompt to send with every prompt, as your app does")
+    q.add_argument("--text-field", help="field holding the text")
+    q.add_argument("--lang-field", help="field holding the language")
+    q.add_argument("--out", help="write the markdown report here instead of printing it")
+    q.add_argument("--rules", help="also write the router.toml rules to this file")
+    q.add_argument("--pairs", help="write every prompt with both answers to this .jsonl, for your own review")
+    q.add_argument("--workers", type=int, default=4, help="parallel requests (default %(default)s)")
+    q.add_argument("--max-tokens", type=int, default=2048,
+                   help="answer length cap per request; reasoning models need room to think (default %(default)s)")
+    q.add_argument("--reasoning-effort", help="sent as reasoning_effort with every request, as your app does "
+                                               "(e.g. none, low, medium, high, if your provider supports it)")
+    q.add_argument("--demo", action="store_true", help="try it on the fake provider: no keys, nothing paid")
+
     args = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")  # language names on consoles without UTF-8
     if args.cmd in ("router", "demo"):
         return _router_cmd(args)
+    if args.cmd == "quality":
+        return _quality_cmd(args)
     try:
         if args.cmd == "ratios":
             print_ratios(index.resolve(args.language))
@@ -351,4 +375,66 @@ def _router_cmd(args) -> int:
     print(f"yaptax router on http://{args.host}:{args.port}  (OpenAI base URL: http://{args.host}:{args.port}/v1, "
           f"model 'yaptax-auto'; dashboard at /)")
     uvicorn.run(create_app(cfg), host=args.host, port=args.port, log_level="warning")
+    return 0
+
+
+def _quality_cmd(args) -> int:
+    try:
+        from .router import config as rconfig
+        from .router import demo, quality
+    except ImportError:
+        print("yaptax: the quality check needs extra packages: pip install 'yaptax[router]'", file=sys.stderr)
+        return 2
+    mock = None
+    try:
+        if args.demo:
+            port = 8799
+            cfg = demo.demo_config(port)
+            mock = demo._Server(demo.create_mock(cfg), port)
+            mock.start()
+            demo._wait(f"http://127.0.0.1:{port}/docs")
+            records = [(p["text"], p["lang"]) for p in demo.prompts()]
+            judge = None
+        else:
+            if not args.config or not args.file:
+                print("yaptax: quality needs --config router.toml and a prompts file (or --demo)", file=sys.stderr)
+                return 2
+            cfg = rconfig.load(args.config)
+            records = list(read_records(args.file, args.text_field, args.lang_field))
+            judge = args.judge
+            missing = sorted({m.api_key_env for m in cfg.models.values()
+                              if m.api_key_env and not os.environ.get(m.api_key_env)})
+            if missing:
+                print(f"yaptax: warning: these key variables are not set: {', '.join(missing)}", file=sys.stderr)
+        prompts = quality.group_prompts(records, args.per_language)
+        if not prompts:
+            print("yaptax: no text found in the input", file=sys.stderr)
+            return 1
+        n = sum(len(v) for v in prompts.values())
+        print(f"yaptax: testing {n} prompts in {len(prompts)} language(s) against baseline {cfg.baseline!r}...",
+              file=sys.stderr)
+        extra = {"reasoning_effort": args.reasoning_effort} if args.reasoning_effort else None
+        client = quality.Client(max_tokens=args.max_tokens or None, extra=extra)
+        try:
+            rows = quality.run(cfg, prompts, judge=judge, system=args.system, client=client, workers=args.workers)
+        finally:
+            client.close()
+    except (OSError, KeyError, rconfig.ConfigError) as e:
+        print(f"yaptax: {e.args[0] if isinstance(e, KeyError) and e.args else e}", file=sys.stderr)
+        return 2
+    finally:
+        if mock is not None:
+            mock.stop()
+    md = quality.render(cfg, rows, judge, args.min_pass, args.per_language, demo=args.demo)
+    if args.out:
+        Path(args.out).write_text(md, encoding="utf-8")
+        print(f"yaptax: wrote {args.out}", file=sys.stderr)
+    else:
+        print(md)
+    if args.rules:
+        Path(args.rules).write_text(quality.rules_toml(cfg, rows, args.min_pass, judge is not None), encoding="utf-8")
+        print(f"yaptax: wrote {args.rules}", file=sys.stderr)
+    if args.pairs:
+        Path(args.pairs).write_text(quality.pairs_jsonl(rows), encoding="utf-8")
+        print(f"yaptax: wrote {args.pairs} (contains your prompts and answers; keep it private)", file=sys.stderr)
     return 0
