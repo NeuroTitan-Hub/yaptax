@@ -128,12 +128,40 @@ class Client:
     """Calls OpenAI-compatible chat endpoints with the config's base URLs and key variables."""
 
     def __init__(self, transport: httpx.BaseTransport | None = None, timeout: float = 300.0,
-                 max_tokens: int | None = 2048, extra: dict | None = None):
+                 max_tokens: int | None = 2048, extra: dict | None = None, anthropic_clients: dict | None = None):
         self.http = httpx.Client(transport=transport, timeout=httpx.Timeout(timeout, connect=10.0))
         self.max_tokens = max_tokens
         self.extra = extra or {}   # e.g. {"reasoning_effort": "none"}, sent with every request
+        self.claude_clients: dict = dict(anthropic_clients or {})  # model name -> anthropic.Anthropic
+
+    def _claude_chat(self, m: Model, messages: list[dict], max_tokens: int | None) -> Reply:
+        from . import anthropic_adapter
+
+        try:
+            if m.name not in self.claude_clients:
+                import anthropic
+
+                key = os.environ.get(m.api_key_env) if m.api_key_env else None
+                self.claude_clients[m.name] = anthropic.Anthropic(api_key=key, base_url=m.base_url or None)
+            body = {"messages": messages, "max_tokens": max_tokens or self.max_tokens or 2048, **self.extra}
+            params = anthropic_adapter.to_anthropic(body, m.upstream)
+            msg = self.claude_clients[m.name].messages.create(**params)
+        except ImportError:
+            return Reply(error="Claude models need: pip install 'yaptax[claude]'")
+        except Exception as e:  # noqa: BLE001 - API errors become a failed reply, like HTTP errors below
+            return Reply(error=f"{type(e).__name__}: {str(e)[:200]}")
+        d = anthropic_adapter.from_anthropic(msg, m.name)
+        text = d["choices"][0]["message"].get("content") or ""
+        u = d["usage"]
+        reply = Reply(text, u["prompt_tokens"], u["completion_tokens"])
+        if not text.strip():
+            reply.error = ("ran out of tokens before answering: raise --max-tokens"
+                           if d["choices"][0]["finish_reason"] == "length" else "empty answer")
+        return reply
 
     def chat(self, m: Model, messages: list[dict], max_tokens: int | None = None, temperature: float = 0.0) -> Reply:
+        if m.provider == "anthropic":  # Claude: no temperature on current models
+            return self._claude_chat(m, messages, max_tokens)
         h = {"Content-Type": "application/json"}
         key = os.environ.get(m.api_key_env) if m.api_key_env else None
         if key:

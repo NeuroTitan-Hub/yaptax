@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "yaptax"
-version = "0.4.0"
-description = "Measure the language tax in your AI prompts: how many more tokens your non-English users cost."
+version = "0.5.0"
+description = "Measure and cut the language tax in AI prompts: compare GPT, Claude and Gemini token costs per language, slim prompts, and route each language to the cheapest model."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "NeuroTitan Labs" }]
 requires-python = ">=3.10"
 dependencies = ["tiktoken>=0.7"]
-keywords = ["llm", "tokens", "tokenizer", "multilingual", "cost"]
+keywords = ["llm", "tokens", "tokenizer", "multilingual", "cost", "claude", "gemini", "openai", "router", "prompt-compression"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Environment :: Console",
@@ -20,6 +20,7 @@ classifiers = [
 
 [project.optional-dependencies]
 hf = ["tokenizers>=0.19", "huggingface_hub>=0.23"]
+claude = ["anthropic>=1"]
 router = ["fastapi>=0.110", "uvicorn>=0.29", "httpx>=0.27", "tomli>=2; python_version < '3.11'"]
 test = ["pytest>=7", "fastapi>=0.110", "uvicorn>=0.29", "httpx>=0.27", "tomli>=2; python_version < '3.11'"]
 
