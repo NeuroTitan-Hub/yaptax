@@ -47,12 +47,22 @@ def ratio(lang: str, tok: str) -> float:
     return r.get(tok) or r.get("o200k") or 1.0
 
 
-def count_tokens(text: str, tok: str, lang: str) -> tuple[int, bool]:
-    """(tokens, exact). Exact for local tokenizers; otherwise estimated from o200k and the Index ratios."""
+def model_ratio(m: Model, lang: str) -> float:
+    """This model's tokens relative to English for this language: the model's measured token_ratios when the
+    config has them (tokens per o200k token), otherwise the Index ratio for its tokenizer."""
+    own = m.ratio_vs_o200k(lang)
+    if own is not None:
+        return ratio(lang, "o200k") * own
+    return ratio(lang, m.tokenizer)
+
+
+def count_tokens(text: str, tok: str, lang: str, model: Model | None = None) -> tuple[int, bool]:
+    """(tokens, exact). Exact for local tokenizers; otherwise estimated from o200k and the ratios."""
     if tok in LOCAL:
         return tokenizers.counter(tok)(text), True
     base = tokenizers.counter("o200k")(text)
-    return round(base / ratio(lang, "o200k") * ratio(lang, tok)), False
+    target = model_ratio(model, lang) if model is not None else ratio(lang, tok)
+    return round(base / ratio(lang, "o200k") * target), False
 
 
 def cost(model: Model, input_tokens: float, output_tokens: float) -> float:
@@ -93,8 +103,8 @@ def decide(cfg: Config, messages: list, lang_hint: str | None = None) -> Decisio
     out_eng = cfg.expected_output_tokens
 
     def candidate(m: Model) -> Candidate:
-        n_in, exact = count_tokens(text, m.tokenizer, lang)
-        n_out = round(out_eng * ratio(lang, m.tokenizer))
+        n_in, exact = count_tokens(text, m.tokenizer, lang, m)
+        n_out = round(out_eng * model_ratio(m, lang))
         return Candidate(m.name, n_in, n_out, exact, cost(m, n_in, n_out))
 
     allowed = cfg.allowed(lang)
@@ -123,6 +133,6 @@ def settle(cfg: Config, d: Decision, prompt_tokens: int, completion_tokens: int)
     actual = cost(chosen, prompt_tokens, completion_tokens)
     if chosen.name == base.name:
         return Outcome(actual, actual, 0.0)
-    out_base = completion_tokens / ratio(d.lang, chosen.tokenizer) * ratio(d.lang, base.tokenizer)
+    out_base = completion_tokens / model_ratio(chosen, d.lang) * model_ratio(base, d.lang)
     base_cost = cost(base, d.baseline.input_tokens, out_base)
     return Outcome(actual, base_cost, base_cost - actual)

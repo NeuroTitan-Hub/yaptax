@@ -27,8 +27,8 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 
-from .. import __version__
-from . import engine
+from .. import __version__, slim as slimmer
+from . import anthropic_adapter, engine
 from .config import Config, Model
 from .store import Store
 
@@ -47,9 +47,20 @@ def _error(status: int, message: str) -> JSONResponse:
     return JSONResponse({"error": {"message": message, "type": "yaptax_router_error"}}, status_code=status)
 
 
-def create_app(cfg: Config, store: Store | None = None, transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
+def create_app(cfg: Config, store: Store | None = None, transport: httpx.AsyncBaseTransport | None = None,
+               anthropic_clients: dict | None = None) -> FastAPI:
     store = store or Store(cfg.database)
     client = httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(120.0, connect=10.0))
+    claude_clients: dict = dict(anthropic_clients or {})  # model name -> AsyncAnthropic (tests pass fakes)
+
+    def claude(m: Model):
+        if m.name not in claude_clients:
+            import anthropic  # optional: pip install 'yaptax[claude]'
+
+            key = os.environ.get(m.api_key_env) if m.api_key_env else None
+            claude_clients[m.name] = anthropic.AsyncAnthropic(api_key=key, base_url=m.base_url or None,
+                                                              max_retries=1)
+        return claude_clients[m.name]
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -73,7 +84,7 @@ def create_app(cfg: Config, store: Store | None = None, transport: httpx.AsyncBa
         else:  # provider gave no usage: count it ourselves
             chosen_c = next((x for x in d.candidates if x.model == d.chosen.name), None)
             p = chosen_c.input_tokens if chosen_c else 0
-            c = engine.count_tokens(answer_text, d.chosen.tokenizer, d.lang)[0] if answer_text else 0
+            c = engine.count_tokens(answer_text, d.chosen.tokenizer, d.lang, d.chosen)[0] if answer_text else 0
         o = engine.settle(cfg, d, p, c)
         store.record(lang=d.lang, lang_source=d.lang_source, model=d.chosen.name, baseline=cfg.baseline,
                      pinned=int(pinned), prompt_tokens=p, completion_tokens=c, usage_reported=int(reported),
@@ -115,6 +126,13 @@ def create_app(cfg: Config, store: Store | None = None, transport: httpx.AsyncBa
         if requested not in AUTO and requested not in cfg.models:
             return _error(400, f"unknown model {requested!r}; use 'yaptax-auto' or one of: {', '.join(cfg.models)}")
 
+        slim_saved = 0
+        if cfg.slim:
+            slimmed = slimmer.slim_messages(messages)
+            slim_saved = max(0, engine.count_tokens(engine.message_text(messages), "o200k", "eng_Latn")[0]
+                             - engine.count_tokens(engine.message_text(slimmed), "o200k", "eng_Latn")[0])
+            messages = slimmed
+            body = {**body, "messages": slimmed}
         d = engine.decide(cfg, messages, request.headers.get("x-yaptax-lang"))
         pinned = requested not in AUTO
         if pinned:
@@ -122,11 +140,31 @@ def create_app(cfg: Config, store: Store | None = None, transport: httpx.AsyncBa
         baseline_d = replace(d, chosen=cfg.models[cfg.baseline])
         tries = [d] if d.chosen.name == cfg.baseline or pinned else [d, baseline_d]
 
+        extra = {"x-yaptax-slim-saved-tokens": str(slim_saved)} if cfg.slim else {}
         if body.get("stream"):
-            return await _stream(body, tries, pinned, started)
+            resp = await _stream(body, tries, pinned, started)
+            resp.headers.update(extra)
+            return resp
 
         last: httpx.Response | None = None
         for i, attempt in enumerate(tries):
+            if attempt.chosen.provider == "anthropic":
+                try:
+                    params = anthropic_adapter.to_anthropic(body, attempt.chosen.upstream, attempt.chosen.prompt_cache)
+                    status, data = await anthropic_adapter.complete(claude(attempt.chosen), params,
+                                                                    attempt.chosen.name)
+                except ImportError:
+                    return _error(500, "Claude models need: pip install 'yaptax[claude]'")
+                if status >= 400:
+                    log(attempt, pinned, status, None, started, i > 0)
+                    if i + 1 < len(tries) and status not in (400, 401, 403, 404, 422):
+                        continue
+                    return JSONResponse(data, status_code=status, headers={"x-yaptax-model": attempt.chosen.name,
+                                                                           "x-yaptax-lang": attempt.lang, **extra})
+                o = log(attempt, pinned, 200, data.get("usage"), started, i > 0, _answer_text(data))
+                return JSONResponse(data, status_code=200, headers={
+                    "x-yaptax-model": attempt.chosen.name, "x-yaptax-lang": attempt.lang,
+                    "x-yaptax-saved-usd": f"{o.saved:.8f}" if o else "0", **extra})
             payload = {**body, "model": attempt.chosen.upstream}
             try:
                 r = await client.post(f"{attempt.chosen.base_url}/chat/completions", json=payload,
@@ -147,12 +185,30 @@ def create_app(cfg: Config, store: Store | None = None, transport: httpx.AsyncBa
             text = _answer_text(data)
             o = log(attempt, pinned, 200, data.get("usage") if isinstance(data, dict) else None, started, i > 0, text)
             headers = {"x-yaptax-model": attempt.chosen.name, "x-yaptax-lang": attempt.lang,
-                       "x-yaptax-saved-usd": f"{o.saved:.8f}" if o else "0"}
+                       "x-yaptax-saved-usd": f"{o.saved:.8f}" if o else "0", **extra}
             return JSONResponse(data, status_code=200, headers=headers)
         return _error(502, "no model answered") if last is None else JSONResponse(_safe_json(last), last.status_code)
 
     async def _stream(body: dict, tries: list[engine.Decision], pinned: bool, started: float):
         for i, attempt in enumerate(tries):
+            if attempt.chosen.provider == "anthropic":
+                try:
+                    params = anthropic_adapter.to_anthropic(body, attempt.chosen.upstream, attempt.chosen.prompt_cache)
+                    c = claude(attempt.chosen)
+                except ImportError:
+                    return _error(500, "Claude models need: pip install 'yaptax[claude]'")
+
+                async def cgen(c=c, params=params, attempt=attempt, fell_back=i > 0):
+                    sink: dict = {}
+                    try:
+                        async for piece in anthropic_adapter.stream(c, params, attempt.chosen.name, sink):
+                            yield piece
+                    finally:
+                        log(attempt, pinned, 200 if "usage" in sink else 502, sink.get("usage"), started,
+                            fell_back, sink.get("text", ""))
+
+                return StreamingResponse(cgen(), media_type="text/event-stream",
+                                         headers={"x-yaptax-model": attempt.chosen.name, "x-yaptax-lang": attempt.lang})
             payload = {**body, "model": attempt.chosen.upstream,
                        "stream_options": {**(body.get("stream_options") or {}), "include_usage": True}}
             req = client.build_request("POST", f"{attempt.chosen.base_url}/chat/completions", json=payload,

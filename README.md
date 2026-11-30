@@ -4,12 +4,17 @@
 
 **Measure the language tax in your AI prompts.** The same meaning takes more tokens outside English, and you pay per token. `yaptax` counts your own prompts per language, on the tokenizers your models use, and tells you how many of those tokens English would not need.
 
-Everything runs on your machine. Your text is never uploaded.
+Everything runs on your machine. Your text is never uploaded to us.
 
 ```
 pip install yaptax
 yaptax measure prompts.jsonl
 ```
+
+**New in 0.5:**
+- **Claude, ChatGPT and Gemini, side by side:** `yaptax measure prompts.jsonl --tokenizers o200k,claude,gemini` counts your own text on GPT-4o, Claude and Gemini (Claude and Gemini through their free token-counting APIs, with your keys).
+- **`yaptax slim`:** cuts tokens without changing what prompts say. On `examples/app_log.jsonl` (a Hindi support bot whose code builds prompts with `json.dumps`), it cuts 881 tokens to 456 on o200k (48%), almost all from `\uXXXX` escapes.
+- **The router talks to Claude natively** (`provider = "anthropic"`), to Gemini through Google's OpenAI-compatible endpoint, and can slim every request (`slim = true`). `yaptax providers --config openai,claude,gemini` writes a starter config.
 
 ```
 Language                           Records  Label     o200k tokens  o200k extra  cl100k tokens  cl100k extra
@@ -35,6 +40,11 @@ That is `examples/support.jsonl`, ten short customer-support messages.
 | `yaptax measure FILE --tokenizers o200k,qwen3` | Choose tokenizers (see below) |
 | `yaptax measure FILE --json` | Machine-readable output |
 | `yaptax check FILE --spend 2000 --out check.md` | Short markdown Language Cost Check: tokens per language, language tax, fewest-token tokenizer per language, rough savings range. First tokenizer in `--tokenizers` is the model you use today |
+| `yaptax measure FILE --tokenizers o200k,claude,gemini --sample 50` | Your text on GPT-4o, Claude and Gemini. Claude and Gemini are counted by their providers' token-counting APIs with your keys, 50 records per language by default |
+| `yaptax measure FILE --tokenizers o200k,claude --router-ratios` | Also prints `token_ratios` for router.toml, so the router estimates Claude's tokens per language from your own text |
+| `yaptax slim FILE --out slim.jsonl` | Cuts wasted tokens (escaped JSON, padding, invisible characters, extra spaces) without changing what prompts say, and flags habits that cost tokens on every request, such as a non-English system prompt |
+| `yaptax providers` | Ready-made router entries for OpenAI, Claude, Gemini, DeepSeek, Mistral, OpenRouter and Ollama; `--config openai,claude,gemini --out router.toml` writes a starter config |
+| `yaptax telemetry status`, `on` or `off` | Anonymous usage counts, off by default (see below) |
 | `yaptax ratios Tamil` | The Index's ratios for one language, on all 8 tokenizers |
 | `yaptax demo --open` | The router on a fake provider, with a live savings dashboard (needs `yaptax[router]`) |
 | `yaptax router --config router.toml` | The router in front of your real models, with your own keys |
@@ -128,7 +138,25 @@ You can also run the same measurement yourself with `yaptax measure`. Nothing le
 | `utf8-bytes` | byte-level models | built in |
 | `qwen3`, `deepseek-v3`, `mistral-nemo`, `bloom` | those open models | `pip install 'yaptax[hf]'`; fetched from Hugging Face at the exact revisions the Index used |
 
-Anthropic and Google do not publish their tokenizers as files, so they are not here yet.
+| `claude`, `claude:<model id>` | Claude (default `claude-opus-5-5`) | `pip install 'yaptax[claude]'` and `ANTHROPIC_API_KEY`; counted by Anthropic's token-counting endpoint |
+| `gemini`, `gemini:<model id>` | Gemini (default `gemini-2.5-flash`) | `GEMINI_API_KEY`; counted by Google's countTokens endpoint |
+
+Anthropic and Google do not publish their tokenizers as files, so `claude` and `gemini` send the text being counted to that provider, with your key, and nowhere else. The framing tokens those endpoints add to each message are measured once and subtracted. They are not in the Language Cost Index, so their "extra" column shows n/a: compare their token counts with the other columns.
+
+## Using Claude and Gemini through the router
+
+```
+pip install 'yaptax[router,claude]'
+yaptax providers --config openai,claude,gemini --out router.toml   # then add prices
+yaptax measure prompts.jsonl --tokenizers o200k,claude,gemini --router-ratios   # paste token_ratios into router.toml
+yaptax router --config router.toml
+```
+
+Your app keeps calling `http://127.0.0.1:8787/v1/chat/completions` in the OpenAI format. For a model with `provider = "anthropic"` the router calls Claude's Messages API with the official SDK and converts the answer back, streaming and tool calls included. `prompt_cache = true` asks Claude to cache the repeated start of each request. Sampling settings such as `temperature` are dropped for Claude, because current Claude models reject them. Gemini uses Google's OpenAI-compatible endpoint, so it needs no conversion.
+
+## Anonymous usage counts (off by default)
+
+yaptax asks once, in an interactive terminal, whether you will share anonymous usage counts; the default answer is no, and it never asks in CI or scripts. When on, each command sends a random install id, the command name, the yaptax version, the OS family and the Python version. Never your text, file names, token counts or keys. It tells us whether people come back after the first try. `yaptax telemetry off`, `YAPTAX_TELEMETRY=0` or `DO_NOT_TRACK=1` turn it off; `src/yaptax/usage.py` is the whole implementation.
 
 ## How "extra tokens" is computed
 

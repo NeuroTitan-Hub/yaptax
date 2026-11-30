@@ -3,6 +3,11 @@
     yaptax measure prompts.jsonl                 tokens per language, and how many are language tax
     yaptax measure chats.csv --lang-field lang   use your own language labels
     yaptax measure hindi.txt --lang hi --spend 2000
+    yaptax measure prompts.jsonl --tokenizers o200k,claude,gemini --sample 50
+                                                 compare GPT, Claude and Gemini on your own text (your keys)
+    yaptax slim prompts.jsonl --out slim.jsonl   cut wasted tokens without changing what prompts say
+    yaptax providers --config openai,claude,gemini --out router.toml
+                                                 a starter router config for the providers you use
     yaptax check prompts.jsonl --spend 2000      a short markdown Language Cost Check you can share
     yaptax ratios Tamil                          the Index's ratios for one language
     yaptax demo                                  the router on a fake provider, with a live savings dashboard
@@ -10,7 +15,9 @@
                                                  do cheaper models answer as well, per language? writes rules
     yaptax router --config router.toml           the router in front of your real models (your own keys)
 
-Everything runs on your machine. Your text is never uploaded.
+Everything runs on your machine. Your text is never uploaded to us. (The claude and gemini tokenizers send
+the text being counted to Anthropic or Google, with your key, because those tokenizers are not public.)
+Anonymous usage counts are off unless you turn them on: yaptax telemetry status
 """
 
 from __future__ import annotations
@@ -24,7 +31,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from . import __version__, check, detect, index, tokenizers
+from . import __version__, check, detect, index, providers, tokenizers, usage
 
 TEXT_FIELDS = ("text", "prompt", "content", "input", "message", "query", "question")
 LANG_FIELDS = ("lang", "language", "locale")
@@ -108,8 +115,12 @@ def read_records(path: str, text_field: str | None, lang_field: str | None) -> I
 # ---------- measuring ----------
 
 
-def measure(records: Iterable[tuple[str, str | None]], toks: list[str], force_lang: str | None = None) -> dict:
+def measure(records: Iterable[tuple[str, str | None]], toks: list[str], force_lang: str | None = None,
+            sample: int | None = None) -> dict:
+    """Tokens per language on each tokenizer. With `sample`, only the first N records of each language are counted
+    (the rest are skipped and reported), which keeps API-counted tokenizers fast and within rate limits."""
     langs = index.languages()
+    skipped = 0
     forced = index.resolve(force_lang).code if force_lang else None
     groups: dict[str, dict] = defaultdict(lambda: {"records": 0, "chars": 0, "how": set(), "tokens": defaultdict(int)})
     counters = {t: tokenizers.counter(t) for t in toks}
@@ -127,6 +138,9 @@ def measure(records: Iterable[tuple[str, str | None]], toks: list[str], force_la
         else:
             code, how = detect.guess(text), "guessed"
         g = groups[code]
+        if sample and g["records"] >= sample:
+            skipped += 1
+            continue
         g["records"] += 1
         g["chars"] += len(text)
         g["how"].add(how)
@@ -140,7 +154,7 @@ def measure(records: Iterable[tuple[str, str | None]], toks: list[str], force_la
         per_tok = {}
         for t in toks:
             n = g["tokens"][t]
-            ratio = lang.ratios[t][0] if lang else None
+            ratio = lang.ratios[t][0] if lang and t in lang.ratios else None
             eng = n / ratio if ratio else float(n)
             per_tok[t] = {
                 "tokens": n,
@@ -170,7 +184,28 @@ def measure(records: Iterable[tuple[str, str | None]], toks: list[str], force_la
             "tax_share": (extra / v["tokens"]) if v["tokens"] else 0.0,
         }
     return {"yaptax": __version__, "index": index.load()["version"], "languages": rows, "summary": summary,
-            "unrecognised_labels": sorted(bad_labels)}
+            "unrecognised_labels": sorted(bad_labels), "sampled_per_language": sample, "skipped_records": skipped}
+
+
+def router_ratios(res: dict, toks: list[str]) -> str:
+    """token_ratios lines for router.toml: each non-Index tokenizer's tokens per o200k token, per language."""
+    if "o200k" not in toks:
+        return "# --router-ratios needs o200k in --tokenizers (ratios are relative to it)"
+    out = []
+    for t in toks:
+        if t == "o200k" or t in index.tokenizer_ids():
+            continue
+        pairs = []
+        for r in res["languages"]:
+            base = r["by_tokenizer"]["o200k"]["tokens"]
+            n = r["by_tokenizer"][t]["tokens"]
+            if r["language"] != detect.UNKNOWN and base and n:
+                pairs.append(f"{r['language']} = {n / base:.3f}")
+        if pairs:
+            out.append(f"# measured on {t} ({sum(x['records'] for x in res['languages']):,} records); paste into "
+                       f"that model's [[models]] entry")
+            out.append("token_ratios = { " + ", ".join(pairs) + " }")
+    return "\n".join(out) or "# no tokenizer outside the Index to compute ratios for (try --tokenizers o200k,claude)"
 
 
 # ---------- output ----------
@@ -225,6 +260,12 @@ def print_report(res: dict, toks: list[str], spend: float | None, out=None) -> N
         )
     if any(r["language"] == detect.UNKNOWN for r in res["languages"]):
         notes.append("Latin-script text that does not look like English is counted but not scored. Label it to score it.")
+    if res.get("skipped_records"):
+        notes.append(f"Sampled: counted the first {res['sampled_per_language']:,} records per language and skipped "
+                     f"{res['skipped_records']:,}. Totals cover the sampled records only.")
+    if any(tokenizers.is_api(t) for t in toks):
+        notes.append("claude and gemini have no Index ratios, so their extra-token columns show n/a; compare their "
+                     "token counts with the other columns instead.")
     if res["unrecognised_labels"]:
         notes.append(f"Labels not recognised (guessed instead): {', '.join(res['unrecognised_labels'][:10])}")
     notes.append(
@@ -266,6 +307,10 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--lang", help="treat every record as this language (code like hi or hin_Deva, or a name)")
     m.add_argument("--spend", type=float, help="your monthly API spend for this traffic, to show the tax in money")
     m.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    m.add_argument("--sample", type=int, help="count at most this many records per language (default: all; 50 when "
+                                              "claude or gemini is used)")
+    m.add_argument("--router-ratios", action="store_true",
+                   help="print token_ratios for router.toml (needs o200k plus claude or gemini in --tokenizers)")
 
     c = sub.add_parser("check", help="measure, then write a short markdown Language Cost Check")
     c.add_argument("file", help=".jsonl, .json, .csv, .tsv or text (one prompt per line); - for stdin")
@@ -278,6 +323,20 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--spend", type=float, help="your monthly API spend for this traffic, for a rough savings range")
     c.add_argument("--title", help="heading of the report (default: Language Cost Check)")
     c.add_argument("--out", help="write the markdown to this file instead of printing it")
+    c.add_argument("--sample", type=int, help="count at most this many records per language")
+
+    sl = sub.add_parser("slim", help="cut wasted tokens from prompts without changing what they say")
+    sl.add_argument("file", help=".jsonl, .json, .csv, .tsv or text (one prompt per line)")
+    sl.add_argument("--out", help="write a slimmed copy (same format) to this file")
+    sl.add_argument("--tokenizer", default="o200k", help="tokenizer to count savings with (default: %(default)s)")
+    sl.add_argument("--text-field", help="field holding the text (default: text, prompt, ... or chat messages)")
+
+    pv = sub.add_parser("providers", help="list ready-made router entries (OpenAI, Claude, Gemini, ...)")
+    pv.add_argument("--config", help="comma-separated providers to write a starter router.toml for")
+    pv.add_argument("--out", help="write the config to this file instead of printing it")
+
+    te = sub.add_parser("telemetry", help="anonymous usage counts: status, on or off (off by default)")
+    te.add_argument("action", nargs="?", default="status", choices=["status", "on", "off"])
 
     r = sub.add_parser("ratios", help="show the Index's ratios for one language")
     r.add_argument("language", help="code like ta or tam_Taml, or a name like Tamil")
@@ -317,6 +376,35 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")  # language names on consoles without UTF-8
+    if args.cmd == "telemetry":
+        if args.action != "status":
+            usage.set_enabled(args.action == "on")
+        print(usage.status_text())
+        return 0
+    usage.maybe_ask()
+    usage.record(args.cmd)
+    try:
+        return _run(args)
+    finally:
+        usage.flush()
+
+
+def _run(args) -> int:
+    if args.cmd == "providers":
+        try:
+            text = providers.router_toml(args.config.split(",")) if args.config else providers.table()
+        except KeyError as e:
+            print(f"yaptax: {e.args[0]}", file=sys.stderr)
+            return 2
+        if args.out:
+            Path(args.out).write_text(text, encoding="utf-8")
+            print(f"yaptax: wrote {args.out}. Add prices and keys, then: yaptax router --config {args.out}",
+                  file=sys.stderr)
+        else:
+            print(text)
+        return 0
+    if args.cmd == "slim":
+        return _slim_cmd(args)
     if args.cmd in ("router", "demo"):
         return _router_cmd(args)
     if args.cmd == "quality":
@@ -328,7 +416,12 @@ def main(argv: list[str] | None = None) -> int:
         toks = [t.strip() for t in args.tokenizers.split(",") if t.strip()]
         if not toks:
             raise KeyError("--tokenizers needs at least one tokenizer")
-        res = measure(read_records(args.file, args.text_field, args.lang_field), toks, args.lang)
+        sample = args.sample
+        if sample is None and any(tokenizers.is_api(t) for t in toks):
+            sample = 50
+            print("yaptax: claude/gemini count through the provider's API, so this counts the first 50 records per "
+                  "language (change with --sample).", file=sys.stderr)
+        res = measure(read_records(args.file, args.text_field, args.lang_field), toks, args.lang, sample)
     except (KeyError, tokenizers.TokenizerUnavailable, FileNotFoundError) as e:
         print(f"yaptax: {e.args[0] if e.args else e}", file=sys.stderr)
         return 2
@@ -348,6 +441,75 @@ def main(argv: list[str] | None = None) -> int:
         print()
     else:
         print_report(res, toks, args.spend)
+    if getattr(args, "router_ratios", False):
+        print("\n" + router_ratios(res, toks))
+    return 0
+
+
+def _slim_records(path: str, text_field: str | None):
+    """(record, full text, system prompt) for each record, keeping the original object so it can be rewritten."""
+    p = Path(path)
+    suffix = p.suffix.lower()
+    if suffix in (".jsonl", ".ndjson", ".json"):
+        if suffix == ".json":
+            data = json.loads(p.read_text(encoding="utf-8"))
+            objs = data if isinstance(data, list) else [data]
+        else:
+            objs = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+        for obj in objs:
+            if isinstance(obj, str):
+                yield obj, obj, None
+            elif isinstance(obj, dict):
+                text = _text_of(obj, text_field)
+                system = None
+                if isinstance(obj.get("messages"), list):
+                    system = "\n".join(m.get("content") for m in obj["messages"] if isinstance(m, dict)
+                                       and m.get("role") in ("system", "developer")
+                                       and isinstance(m.get("content"), str))
+                if text:
+                    yield obj, text, system or None
+        return
+    for text, _ in read_records(path, text_field, None):
+        yield text, text, None
+
+
+def _slim_cmd(args) -> int:
+    from . import slim
+
+    try:
+        items = list(_slim_records(args.file, args.text_field))
+        rep = slim.analyse(((t, s) for _, t, s in items), args.tokenizer)
+    except (OSError, ValueError, tokenizers.TokenizerUnavailable) as e:
+        print(f"yaptax: {e}", file=sys.stderr)
+        return 2
+    if not items:
+        print("yaptax: no text found in the input", file=sys.stderr)
+        return 1
+    if args.out:
+        out_items = []
+        for obj, _, _ in items:
+            if isinstance(obj, str):
+                out_items.append(slim.slim_text(obj))
+                continue
+            new = dict(obj)
+            if isinstance(new.get("messages"), list):
+                new["messages"] = slim.slim_messages(new["messages"])
+            for f in ([args.text_field] if args.text_field else TEXT_FIELDS):
+                if isinstance(new.get(f), str):
+                    new[f] = slim.slim_text(new[f])
+                    break
+            out_items.append(new)
+        suffix = Path(args.file).suffix.lower()
+        if suffix == ".json":
+            text = json.dumps(out_items, ensure_ascii=False, indent=2)
+        elif suffix in (".jsonl", ".ndjson"):
+            text = "\n".join(json.dumps(o, ensure_ascii=False) for o in out_items) + "\n"
+        else:
+            if suffix in (".csv", ".tsv"):
+                print("yaptax: slimmed copies of CSV/TSV are written as one text per line", file=sys.stderr)
+            text = "\n".join(o.replace("\n", " ") for o in out_items) + "\n"
+        Path(args.out).write_text(text, encoding="utf-8")
+    print(slim.render(rep, args.out))
     return 0
 
 
