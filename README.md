@@ -8,7 +8,8 @@ Everything runs on your machine. Your text is never uploaded to us.
 
 ```
 pip install yaptax
-yaptax measure prompts.jsonl
+yaptax measure --text "मेरा ऑर्डर कहाँ है? मुझे अपने पैसे वापस चाहिए।"   # try it on one sentence
+yaptax measure prompts.jsonl                                       # then on your own prompts
 ```
 
 **New in 0.5:**
@@ -35,6 +36,7 @@ That is `examples/support.jsonl`, ten short customer-support messages.
 | Command | What it does |
 |---|---|
 | `yaptax measure FILE` | Tokens per language in a file, and how many are language tax |
+| `yaptax measure --text "..."` | The same for one sentence, no file needed (repeat `--text` for several). Also works with `check` and `slim` |
 | `yaptax measure FILE --spend 2000` | Also shows the tax in money for a monthly spend |
 | `yaptax measure FILE --lang hi` | Treat every record as one language |
 | `yaptax measure FILE --tokenizers o200k,qwen3` | Choose tokenizers (see below) |
