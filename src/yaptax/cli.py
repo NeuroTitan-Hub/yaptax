@@ -1,5 +1,6 @@
 """yaptax: measure the language tax in your own prompts.
 
+    yaptax measure --text "मेरा ऑर्डर कहाँ है?"     try it on one sentence, no file needed
     yaptax measure prompts.jsonl                 tokens per language, and how many are language tax
     yaptax measure chats.csv --lang-field lang   use your own language labels
     yaptax measure hindi.txt --lang hi --spend 2000
@@ -74,9 +75,11 @@ def _resolve_label(label: str) -> str:
 def read_records(path: str, text_field: str | None, lang_field: str | None) -> Iterator[tuple[str, str | None]]:
     """Yield (text, language label or None) from .jsonl, .json, .csv or plain text (one record per line)."""
     if path == "-":
-        for line in sys.stdin:
+        # Decode as UTF-8 ourselves: Windows consoles default to a legacy code page and would garble Hindi.
+        raw = sys.stdin.buffer.read() if hasattr(sys.stdin, "buffer") else sys.stdin.read().encode("utf-8")
+        for line in raw.decode("utf-8-sig", errors="replace").splitlines():
             if line.strip():
-                yield line.rstrip("\n"), None
+                yield line, None
         return
     p = Path(path)
     suffix = p.suffix.lower()
@@ -299,7 +302,9 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     m = sub.add_parser("measure", help="count tokens per language in a file of prompts")
-    m.add_argument("file", help=".jsonl, .json, .csv, .tsv or text (one prompt per line); - for stdin")
+    m.add_argument("file", nargs="?", help=".jsonl, .json, .csv, .tsv or text (one prompt per line); - for stdin")
+    m.add_argument("--text", action="append", metavar="TEXT",
+                   help="measure this text instead of a file (repeat for several); quote it")
     m.add_argument("--tokenizers", default=",".join(tokenizers.DEFAULT),
                    help=f"comma-separated, from: {', '.join(tokenizers.AVAILABLE)} (default: %(default)s)")
     m.add_argument("--text-field", help="field holding the text (default: text, prompt, content, ... or chat messages)")
@@ -313,7 +318,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="print token_ratios for router.toml (needs o200k plus claude or gemini in --tokenizers)")
 
     c = sub.add_parser("check", help="measure, then write a short markdown Language Cost Check")
-    c.add_argument("file", help=".jsonl, .json, .csv, .tsv or text (one prompt per line); - for stdin")
+    c.add_argument("file", nargs="?", help=".jsonl, .json, .csv, .tsv or text (one prompt per line); - for stdin")
+    c.add_argument("--text", action="append", metavar="TEXT", help="check this text instead of a file (repeatable)")
     c.add_argument("--tokenizers", default=",".join(tokenizers.DEFAULT),
                    help="comma-separated; the first is the model you use today, the rest are the candidates "
                         f"(from: {', '.join(tokenizers.AVAILABLE)}; default: %(default)s)")
@@ -326,7 +332,8 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--sample", type=int, help="count at most this many records per language")
 
     sl = sub.add_parser("slim", help="cut wasted tokens from prompts without changing what they say")
-    sl.add_argument("file", help=".jsonl, .json, .csv, .tsv or text (one prompt per line)")
+    sl.add_argument("file", nargs="?", help=".jsonl, .json, .csv, .tsv or text (one prompt per line)")
+    sl.add_argument("--text", action="append", metavar="TEXT", help="slim this text instead of a file (repeatable)")
     sl.add_argument("--out", help="write a slimmed copy (same format) to this file")
     sl.add_argument("--tokenizer", default="o200k", help="tokenizer to count savings with (default: %(default)s)")
     sl.add_argument("--text-field", help="field holding the text (default: text, prompt, ... or chat messages)")
@@ -421,7 +428,7 @@ def _run(args) -> int:
             sample = 50
             print("yaptax: claude/gemini count through the provider's API, so this counts the first 50 records per "
                   "language (change with --sample).", file=sys.stderr)
-        res = measure(read_records(args.file, args.text_field, args.lang_field), toks, args.lang, sample)
+        res = measure(_input_records(args), toks, args.lang, sample)
     except (KeyError, tokenizers.TokenizerUnavailable, FileNotFoundError) as e:
         print(f"yaptax: {e.args[0] if e.args else e}", file=sys.stderr)
         return 2
@@ -444,6 +451,17 @@ def _run(args) -> int:
     if getattr(args, "router_ratios", False):
         print("\n" + router_ratios(res, toks))
     return 0
+
+
+def _input_records(args) -> Iterator[tuple[str, str | None]]:
+    """Records from --text (one or more), or from the file argument."""
+    if getattr(args, "text", None):
+        if args.file:
+            raise KeyError("give a file or --text, not both")
+        return iter([(t, None) for t in args.text if t.strip()])
+    if not args.file:
+        raise KeyError("give a file of prompts, or try one sentence: --text \"your text\"")
+    return read_records(args.file, args.text_field, args.lang_field)
 
 
 def _slim_records(path: str, text_field: str | None):
@@ -477,7 +495,14 @@ def _slim_cmd(args) -> int:
     from . import slim
 
     try:
-        items = list(_slim_records(args.file, args.text_field))
+        if args.text:
+            if args.file:
+                raise ValueError("give a file or --text, not both")
+            items = [(t, t, None) for t in args.text if t.strip()]
+        elif not args.file:
+            raise ValueError("give a file of prompts, or try one sentence: --text \"your text\"")
+        else:
+            items = list(_slim_records(args.file, args.text_field))
         rep = slim.analyse(((t, s) for _, t, s in items), args.tokenizer)
     except (OSError, ValueError, tokenizers.TokenizerUnavailable) as e:
         print(f"yaptax: {e}", file=sys.stderr)

@@ -304,3 +304,35 @@ def test_slim_finds_json_embedded_in_prose():
     out = slim.slim_text(text)
     assert json.dumps(order, ensure_ascii=False, separators=(",", ":")) in out
     assert "Answer briefly." in out and "{x} [ ]" in out
+
+
+# ---------- 0.5.1: --text and UTF-8 stdin ----------
+
+def test_measure_text_option(capsys):
+    assert cli.main(["measure", "--text", HINDI, "--text", "Where is my order?"]) == 0
+    out = capsys.readouterr().out
+    assert "Hindi (hin_Deva)" in out and "English (eng_Latn)" in out
+
+
+def test_text_and_file_together_or_neither_is_an_error(tmp_path, capsys):
+    f = tmp_path / "p.txt"
+    f.write_text(HINDI, encoding="utf-8")
+    assert cli.main(["measure", str(f), "--text", HINDI]) == 2
+    assert cli.main(["measure"]) == 2
+    assert "--text" in capsys.readouterr().err
+    assert cli.main(["slim"]) == 2
+
+
+def test_slim_and_check_take_text(capsys):
+    assert cli.main(["slim", "--text", json.dumps({"q": HINDI})]) == 0
+    assert "fewer" in capsys.readouterr().out
+    assert cli.main(["check", "--text", HINDI]) == 0
+
+
+def test_stdin_is_read_as_utf8_whatever_the_console_code_page(monkeypatch):
+    import io
+    raw = ("\ufeff" + HINDI + "\n\nWhere is my order?\n").encode("utf-8")
+    fake = io.TextIOWrapper(io.BytesIO(raw), encoding="cp1252")  # a Windows console's default
+    monkeypatch.setattr("sys.stdin", fake)
+    records = list(cli.read_records("-", None, None))
+    assert records == [(HINDI, None), ("Where is my order?", None)]
