@@ -43,11 +43,21 @@ def test_slim_prompt_is_lossless_and_saves_tokens():
     assert out["tokens_after"] < out["tokens_before"]
 
 
-def test_language_ratios_sorted_fewest_first():
+def test_language_ratios_sorted_and_never_recommends_legacy_tokenizers():
     out = mcp_server.language_ratios("Tamil")
     ratios = [r["ratio_vs_english"] for r in out["tokenizers"]]
     assert out["code"] == "tam_Taml" and ratios == sorted(ratios)
-    assert out["fewest_tokens"] == out["tokenizers"][0]["tokenizer"]
+    best = out["fewest_tokens_in_use_today"]
+    assert best not in mcp_server.LEGACY
+    assert best == next(r["tokenizer"] for r in out["tokenizers"] if r["in_use_today"])
+
+
+def test_slim_keeps_the_space_before_embedded_json():
+    from yaptax.slim import slim_text
+
+    assert slim_text('Use: {"a": 1}') == 'Use: {"a":1}'
+    assert slim_text('Use:     {"a": 1}   then   go') == 'Use: {"a":1} then go'
+    assert slim_text('trailing   \n{"a": 1}') == 'trailing\n{"a":1}'
 
 
 def test_measure_file(tmp_path):

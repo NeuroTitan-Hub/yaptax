@@ -25,6 +25,7 @@ from . import __version__, detect, index, tokenizers, usage
 
 NAME = "yaptax"
 LOCAL_DEFAULT = ["o200k", "cl100k"]
+LEGACY = {"bloom", "gpt2", "utf8-bytes"}  # in the Index for comparison; not tokenizers of models people deploy
 MAX_FILE_RECORDS = 5000
 
 INSTRUCTIONS = (
@@ -161,10 +162,15 @@ def language_ratios(language: str) -> dict:
     for t in data["tokenizers"]:
         r, lo, hi = lang.ratios[t["id"]]
         rows.append({"tokenizer": t["id"], "used_by": t["models"], "ratio_vs_english": round(r, 2),
-                     "interval_95": [round(lo, 2), round(hi, 2)], "language_tax_share": f"{max(0, 1 - 1 / r):.0%}"})
+                     "interval_95": [round(lo, 2), round(hi, 2)], "language_tax_share": f"{max(0, 1 - 1 / r):.0%}",
+                     "in_use_today": t["id"] not in LEGACY})
     rows.sort(key=lambda x: x["ratio_vs_english"])
+    current = [x for x in rows if x["in_use_today"]]
     return {"language": lang.name, "code": lang.code, "tokenizers": rows,
-            "fewest_tokens": rows[0]["tokenizer"],
+            "fewest_tokens_in_use_today": current[0]["tokenizer"] if current else None,
+            "note": "Rows with in_use_today false (BLOOM, GPT-2, raw bytes) are older or reference tokenizers, kept "
+                    "for comparison; do not recommend them as a model choice. Fewer tokens is not automatically "
+                    "cheaper: prices and answer quality differ.",
             "source": f"Language Cost Index v{data['version']}, https://neurotitan.in/cost"}
 
 
@@ -314,9 +320,15 @@ def mcp_cmd(action: str, config_path: str | None = None) -> int:
     except (OSError, ValueError) as e:
         print(f"yaptax: {e}", file=sys.stderr)
         return 2
+    enc = (getattr(sys.stdout, "encoding", None) or "ascii")
+    try:
+        sample = "मेरा ऑर्डर कहाँ है?"
+        sample.encode(enc)
+    except (UnicodeEncodeError, LookupError):
+        sample = "(paste a Hindi, Tamil or other prompt)"
     print(f"yaptax: added yaptax {__version__} to Claude Desktop ({path})."
           + (f" Your old config is saved as {path.name}.bak." if backed_up else ""))
     print("Quit Claude Desktop fully (also from the system tray / menu bar) and open it again. Then ask Claude, "
-          "for example:\n  \"How many tokens does this cost, and how much is language tax? मेरा ऑर्डर कहाँ है?\"\n"
+          "for example:\n  \"How many tokens does this cost, and how much is language tax? " + sample + "\"\n"
           "  \"Slim this prompt without changing its meaning: ...\"\n  \"Which model needs the fewest tokens for Tamil?\"")
     return 0
