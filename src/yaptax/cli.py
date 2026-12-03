@@ -15,6 +15,8 @@
     yaptax quality --config router.toml prompts.jsonl --judge gpt-4o
                                                  do cheaper models answer as well, per language? writes rules
     yaptax router --config router.toml           the router in front of your real models (your own keys)
+    yaptax mcp install                           use yaptax inside Claude Desktop (no API key); needs yaptax[mcp]
+    yaptax skill                                 a Claude Skill .zip to upload in claude.ai (web, desktop, mobile)
 
 Everything runs on your machine. Your text is never uploaded to us. (The claude and gemini tokenizers send
 the text being counted to Anthropic or Google, with your key, because those tokenizers are not public.)
@@ -379,6 +381,15 @@ def main(argv: list[str] | None = None) -> int:
                                                "(e.g. none, low, medium, high, if your provider supports it)")
     q.add_argument("--demo", action="store_true", help="try it on the fake provider: no keys, nothing paid")
 
+    mc = sub.add_parser("mcp", help="use yaptax inside Claude Desktop, Claude Code and other MCP apps (no API key)")
+    mc.add_argument("action", nargs="?", default="serve", choices=["serve", "install", "config"],
+                    help="install: add to Claude Desktop; config: print the JSON for other apps; serve (default): "
+                         "run the server, as the app does")
+    mc.add_argument("--config-path", help="Claude Desktop config file to edit (default: found automatically)")
+
+    sk = sub.add_parser("skill", help="build a Claude Skill .zip to upload in the Claude app (claude.ai)")
+    sk.add_argument("--out", default="yaptax-skill.zip", help="zip to write (default: %(default)s)")
+
     args = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -388,6 +399,13 @@ def main(argv: list[str] | None = None) -> int:
             usage.set_enabled(args.action == "on")
         print(usage.status_text())
         return 0
+    if args.cmd == "mcp":
+        from . import mcp_server
+
+        try:  # no question here: an app starts this with stdin carrying the protocol
+            return mcp_server.mcp_cmd(args.action, args.config_path)
+        finally:
+            usage.flush()
     usage.maybe_ask()
     usage.record(args.cmd)
     try:
@@ -416,6 +434,18 @@ def _run(args) -> int:
         return _router_cmd(args)
     if args.cmd == "quality":
         return _quality_cmd(args)
+    if args.cmd == "skill":
+        from . import skill
+
+        try:
+            out = skill.build(args.out)
+        except Exception as e:  # noqa: BLE001 - no network for the tokenizer files, unwritable path, ...
+            print(f"yaptax: could not build the skill: {e}", file=sys.stderr)
+            return 2
+        print(f"yaptax: wrote {out} ({out.stat().st_size / 1e6:.1f} MB). In Claude: Settings > Capabilities > "
+              "Skills > Upload skill, and choose this file (code execution must be on). Then ask Claude, e.g. "
+              "\"How many tokens is this Hindi prompt, and how much is language tax?\"")
+        return 0
     try:
         if args.cmd == "ratios":
             print_ratios(index.resolve(args.language))

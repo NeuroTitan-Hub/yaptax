@@ -76,9 +76,19 @@ def _split_json(text: str, compact: bool) -> list[tuple[str, bool]]:
     return out
 
 
-def _slim_prose_spaces(text: str) -> str:
-    lines = [_INNER_SPACES.sub(" ", ln.rstrip()) for ln in text.split("\n")]
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines))
+def _slim_prose_spaces(text: str, more_follows: bool = False, after_json: bool = False) -> str:
+    """more_follows: the text continues on the same line (with JSON), so its last line has no line end to trim;
+    a run of spaces there becomes one space instead of none. after_json: the first line starts mid-line, after
+    JSON, so a run of spaces at its start is collapsed too (not kept as indentation)."""
+    lines = text.split("\n")
+    last = len(lines) - 1
+    out = []
+    for i, ln in enumerate(lines):
+        ln = re.sub(r"[ \t]{2,}$", " ", ln) if (more_follows and i == last) else ln.rstrip()
+        if after_json and i == 0:
+            ln = re.sub(r"^[ \t]{2,}", " ", ln)
+        out.append(_INNER_SPACES.sub(" ", ln))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out))
 
 
 def slim_text(text: str, rules: tuple[str, ...] = RULES) -> str:
@@ -95,9 +105,10 @@ def slim_text(text: str, rules: tuple[str, ...] = RULES) -> str:
             pieces.append(part)
             continue
         out = []
-        for piece, is_json in _split_json(part, "json" in rules):
+        split = _split_json(part, "json" in rules)
+        for k, (piece, is_json) in enumerate(split):
             if not is_json and "spaces" in rules:
-                piece = _slim_prose_spaces(piece)
+                piece = _slim_prose_spaces(piece, more_follows=k + 1 < len(split), after_json=k > 0)
             out.append(piece)
         pieces.append("".join(out))
     text = "".join(pieces)

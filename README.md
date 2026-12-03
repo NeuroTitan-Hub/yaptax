@@ -12,6 +12,8 @@ yaptax measure --text "मेरा ऑर्डर कहाँ है? मु�
 yaptax measure prompts.jsonl                                       # then on your own prompts
 ```
 
+**New in 0.6: use it inside the Claude app, no API key.** Most people use Claude through the app, not the API, so yaptax now lives there too. Ask Claude "how many tokens is this Hindi prompt?", "slim this prompt" or "which model is cheapest for Tamil?" and it runs yaptax for you. See [Inside the Claude app](#inside-the-claude-app-no-api-key).
+
 **New in 0.5:**
 - **Claude, ChatGPT and Gemini, side by side:** `yaptax measure prompts.jsonl --tokenizers o200k,claude,gemini` counts your own text on GPT-4o, Claude and Gemini (Claude and Gemini through their free token-counting APIs, with your keys).
 - **`yaptax slim`:** cuts tokens without changing what prompts say. On `examples/app_log.jsonl` (a Hindi support bot whose code builds prompts with `json.dumps`), it cuts 881 tokens to 456 on o200k (48%), almost all from `\uXXXX` escapes.
@@ -36,6 +38,8 @@ That is `examples/support.jsonl`, ten short customer-support messages.
 | Command | What it does |
 |---|---|
 | `yaptax measure FILE` | Tokens per language in a file, and how many are language tax |
+| `yaptax mcp install` | Use yaptax inside Claude Desktop, no API key (`yaptax mcp config` for other MCP apps) |
+| `yaptax skill` | A Claude Skill `.zip` to upload in claude.ai, so yaptax works in the Claude app on any device |
 | `yaptax measure --text "..."` | The same for one sentence, no file needed (repeat `--text` for several). Also works with `check` and `slim` |
 | `yaptax measure FILE --spend 2000` | Also shows the tax in money for a monthly spend |
 | `yaptax measure FILE --lang hi` | Treat every record as one language |
@@ -57,6 +61,37 @@ That is `examples/support.jsonl`, ten short customer-support messages.
 - Text is taken from a `text`, `prompt`, `content`, `input`, `message`, `query` or `question` field, or from chat `messages`. Use `--text-field` for another name.
 - Language is taken from a `lang`, `language` or `locale` field if there is one (`hi`, `hi-IN`, `hin_Deva` and `Hindi` all work). Use `--lang-field` for another name.
 - Without a label, the language is guessed from the writing system. All Devanagari is scored as Hindi, for example. Latin-script text is only scored as English if it looks like English; otherwise it is counted but not scored. Label your data for exact results.
+
+## Inside the Claude app (no API key)
+
+**Claude Desktop** (Windows, macOS): yaptax runs on your computer as an MCP server, so your text stays on your machine.
+
+```
+pip install "yaptax[mcp]"
+yaptax mcp install
+```
+
+Then quit Claude Desktop fully (also from the system tray or menu bar) and open it again. yaptax appears under the tools menu in the chat box. Ask, for example:
+
+- "How many tokens does this cost, and how much is language tax? मेरा ऑर्डर कहाँ है?"
+- "Slim this system prompt without changing its meaning: ..."
+- "Measure C:\work\prompts.jsonl and tell me which languages cost the most."
+- "Which tokenizer needs the fewest tokens for Bengali?"
+
+`yaptax mcp install` adds one entry to Claude Desktop's config and keeps everything else (the old file is saved as `.bak`). The tools: `measure_text`, `measure_file`, `slim_prompt` and `language_ratios`.
+
+**Claude Code:** `claude mcp add yaptax -- python -m yaptax mcp` (after `pip install "yaptax[mcp]"`). **Other MCP apps** (Cursor, VS Code, Windsurf, Gemini CLI, ...): `yaptax mcp config` prints the JSON to paste.
+
+**claude.ai** (web, desktop and mobile, nothing to install on your computer): add yaptax as a Claude Skill.
+
+```
+pip install yaptax
+yaptax skill            # writes yaptax-skill.zip
+```
+
+In Claude, open Settings > Capabilities, turn on code execution, then under Skills choose Upload skill and pick `yaptax-skill.zip`. Claude then runs yaptax in its own sandbox when you ask about tokens or slimming. The zip carries yaptax and the GPT tokenizer files; the sandbox only installs `tiktoken` if it is missing.
+
+What you get in the app: exact counts on the GPT tokenizers (o200k for GPT-4o, GPT-4.1, GPT-5 and o3; cl100k for GPT-4), the language tax from the Index, lossless slimming, and Index ratios for 204 languages. Claude's and Gemini's own tokenizers are not public, so exact Claude or Gemini counts still need your key and the CLI (`--tokenizers o200k,claude,gemini`). Shorter prompts also use less of your Claude plan's usage limits.
 
 ## yaptax Router: cut the tax automatically
 

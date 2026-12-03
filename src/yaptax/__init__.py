@@ -1,3 +1,3 @@
 """yaptax: measure how many more tokens your non-English users cost. By NeuroTitan Labs."""
 
-__version__ = "0.5.1"
+__version__ = "0.6.0"
