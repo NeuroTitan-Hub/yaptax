@@ -12,6 +12,15 @@ yaptax measure --text "मेरा ऑर्डर कहाँ है? मु�
 yaptax measure prompts.jsonl                                       # then on your own prompts
 ```
 
+**New in 0.7: `yaptax monitor`, the language tax on your real traffic.** One line in Python, or one base URL from any language, and every AI call your product makes is measured on your own machine: tokens per language, how many are language tax, which system prompts and models cost the most, and what to change. It shows a live dashboard and writes a shareable Language Tax Report. No prompt text is stored, and nothing leaves your machine. See [yaptax monitor](#yaptax-monitor-the-language-tax-on-your-real-traffic).
+
+```python
+import yaptax
+from openai import OpenAI            # or Anthropic, sync or async
+
+client = yaptax.watch(OpenAI(), app="support-bot")
+```
+
 **New in 0.6: use it inside the Claude app, no API key.** Most people use Claude through the app, not the API, so yaptax now lives there too. Ask Claude "how many tokens is this Hindi prompt?", "slim this prompt" or "which model is cheapest for Tamil?" and it runs yaptax for you. See [Inside the Claude app](#inside-the-claude-app-no-api-key).
 
 **New in 0.5:**
@@ -38,6 +47,10 @@ That is `examples/support.jsonl`, ten short customer-support messages.
 | Command | What it does |
 |---|---|
 | `yaptax measure FILE` | Tokens per language in a file, and how many are language tax |
+| `yaptax monitor demo` | The live language-tax dashboard on a week of sample traffic, in seconds |
+| `yaptax monitor` | A local proxy and dashboard for your real traffic: set `OPENAI_BASE_URL=http://127.0.0.1:8788/v1` (or `ANTHROPIC_BASE_URL=http://127.0.0.1:8788/anthropic`). In Python, `yaptax.watch(client)` instead. Proxy needs `yaptax[router]` |
+| `yaptax monitor report --days 7 --out report.md` | The Language Tax Report from your own traffic |
+| `yaptax monitor price gpt-4o 2.50 10` | Your price for a model (USD per 1M input and output tokens), so the dashboard shows dollars |
 | `yaptax mcp install` | Use yaptax inside Claude Desktop, no API key (`yaptax mcp config` for other MCP apps) |
 | `yaptax skill` | A Claude Skill `.zip` to upload in claude.ai, so yaptax works in the Claude app on any device |
 | `yaptax measure --text "..."` | The same for one sentence, no file needed (repeat `--text` for several). Also works with `check` and `slim` |
@@ -61,6 +74,51 @@ That is `examples/support.jsonl`, ten short customer-support messages.
 - Text is taken from a `text`, `prompt`, `content`, `input`, `message`, `query` or `question` field, or from chat `messages`. Use `--text-field` for another name.
 - Language is taken from a `lang`, `language` or `locale` field if there is one (`hi`, `hi-IN`, `hin_Deva` and `Hindi` all work). Use `--lang-field` for another name.
 - Without a label, the language is guessed from the writing system. All Devanagari is scored as Hindi, for example. Latin-script text is only scored as English if it looks like English; otherwise it is counted but not scored. Label your data for exact results.
+
+## yaptax monitor: the language tax on your real traffic
+
+`yaptax measure` looks at a file of prompts. `yaptax monitor` sits on your product's live AI calls and keeps a running account, so you see the tax as it happens and what to change first.
+
+**See it first:** `yaptax monitor demo` fills a separate demo ledger with a week of sample support traffic (messages written by NeuroTitan Labs, not real data) and opens the dashboard.
+
+**Connect your app, either way:**
+
+```python
+# Python: one line. OpenAI (chat, responses, embeddings) or Anthropic (messages), sync or async, streaming or not.
+import yaptax
+from openai import OpenAI
+
+client = yaptax.watch(OpenAI(), app="support-bot")           # app: your label, optional
+client = yaptax.watch(OpenAI(), app="es-bot", language="es") # tell it the language when you know it
+```
+
+```
+# Any language: run the proxy, then change one base URL. Your key stays in your own requests.
+pip install "yaptax[router]"
+yaptax monitor                                      # dashboard: http://127.0.0.1:8788
+OPENAI_BASE_URL=http://127.0.0.1:8788/v1            # OpenAI SDKs and most OpenAI-compatible tools
+ANTHROPIC_BASE_URL=http://127.0.0.1:8788/anthropic  # Anthropic SDKs
+yaptax monitor --openai-upstream https://generativelanguage.googleapis.com/v1beta/openai   # any OpenAI-compatible API
+```
+
+Optional proxy headers, removed before forwarding: `x-yaptax-app` (a label) and `x-yaptax-lang` (the users' language).
+
+**What you get**
+- **Dashboard:** language-tax share, tokens per day split into "what English would need" and "language tax", and tables by language, app, model and system prompt.
+- **What to change, sized on your own traffic:**
+  - languages running on a tokenizer that needs far more tokens than another model family (with the Index ratios behind it);
+  - system prompts written in a costly language;
+  - long system prompts that repeat but are rarely billed at the cached rate;
+  - formatting waste that `yaptax slim` removes.
+- **Dollars, with your prices:** `yaptax monitor price gpt-4o 2.50 10`. yaptax ships no price list, because prices change.
+- **The Language Tax Report:** `yaptax monitor report --days 7 --out report.md`, or "Download report" on the dashboard. Inside Claude Desktop, ask "what was my language tax this week?" (the `language_tax_report` tool).
+
+**How it counts.** Token counts are the provider's own usage numbers (counted locally when a provider sends none). Each message is scored in its own language with the Language Cost Index ratio for the model's tokenizer, so an English system prompt is not counted as tax. Conservative by design:
+- text whose language is not detected counts as English;
+- hidden reasoning tokens count as English;
+- Claude and Gemini are scored with the GPT-4o tokenizer's ratios and marked `approx` until the Index measures them.
+
+**Privacy.** Only counts and a 10-character fingerprint of each system prompt are stored, in a SQLite file on your machine (`YAPTAX_LEDGER` to move it; `yaptax monitor clear --yes` to empty it). Recording runs on a background thread, so your calls get no slower, and a failure in yaptax never breaks a call.
 
 ## Inside the Claude app (no API key)
 

@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>yaptax monitor</title>
+<style>
+  :root { --ink:#111; --ink2:#555; --muted:#8a8a8a; --line:#e4e4e4; --soft:#f5f5f5; --eng:#c9c9c9; --bg:#fff; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 -apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; color:var(--ink); background:var(--bg); }
+  header { display:flex; align-items:center; gap:16px; flex-wrap:wrap; padding:16px 28px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); z-index:2; }
+  header h1 { font-size:16px; margin:0; letter-spacing:.2px; }
+  header h1 span { color:var(--muted); font-weight:400; }
+  .grow { flex:1; }
+  .seg button, select, a.btn { font:inherit; border:1px solid var(--line); background:var(--bg); color:var(--ink); padding:5px 11px; cursor:pointer; text-decoration:none; border-radius:6px; }
+  .seg { display:inline-flex; }
+  .seg button { border-radius:0; margin-left:-1px; }
+  .seg button:first-child { border-radius:6px 0 0 6px; margin-left:0; }
+  .seg button:last-child { border-radius:0 6px 6px 0; }
+  .seg button.on { background:var(--ink); color:#fff; border-color:var(--ink); }
+  main { max-width:1180px; margin:0 auto; padding:24px 28px 60px; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:14px; margin-bottom:26px; }
+  .kpi { border:1px solid var(--line); border-radius:10px; padding:16px 18px; }
+  .kpi .label { color:var(--ink2); font-size:12px; text-transform:uppercase; letter-spacing:.6px; }
+  .kpi .value { font-size:30px; font-weight:650; margin-top:4px; font-variant-numeric:tabular-nums; }
+  .kpi .sub { color:var(--muted); font-size:12.5px; margin-top:2px; }
+  .kpi.hero { border-color:var(--ink); }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.7px; color:var(--ink2); margin:30px 0 10px; font-weight:600; }
+  .card { border:1px solid var(--line); border-radius:10px; padding:16px 18px; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:middle; }
+  th { font-size:12px; color:var(--ink2); font-weight:600; }
+  td.n, th.n { text-align:right; }
+  .bar { display:inline-block; height:8px; background:var(--ink); border-radius:0 4px 4px 0; vertical-align:middle; margin-right:8px; }
+  .tag { display:inline-block; font-size:11px; border:1px solid var(--line); border-radius:4px; padding:0 5px; color:var(--ink2); margin-left:6px; }
+  .tips { display:grid; gap:10px; }
+  .tip { border:1px solid var(--line); border-left:3px solid var(--ink); border-radius:8px; padding:12px 16px; }
+  .tip.note { border-left-color:var(--muted); }
+  .tip b { display:block; margin-bottom:3px; }
+  .tip .size { color:var(--ink2); font-size:12.5px; margin-top:6px; }
+  code, pre { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:12.5px; }
+  pre { background:var(--soft); border-radius:8px; padding:12px 14px; overflow:auto; margin:8px 0 14px; }
+  .legend { display:flex; gap:16px; color:var(--ink2); font-size:12.5px; margin-bottom:8px; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:6px; vertical-align:-1px; }
+  #chart { position:relative; }
+  #tip { position:fixed; pointer-events:none; background:var(--ink); color:#fff; font-size:12px; padding:6px 9px; border-radius:6px; display:none; z-index:5; white-space:nowrap; }
+  .muted { color:var(--muted); }
+  footer { color:var(--muted); font-size:12px; margin-top:36px; border-top:1px solid var(--line); padding-top:14px; }
+  .empty { max-width:760px; }
+  @media (max-width:640px) { header, main { padding-left:16px; padding-right:16px; } .hide-sm { display:none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>yaptax monitor <span id="ver"></span></h1>
+  <div class="grow"></div>
+  <div class="seg" id="range">
+    <button data-d="1">24 hours</button><button data-d="7" class="on">7 days</button><button data-d="30">30 days</button>
+  </div>
+  <select id="app" aria-label="App"><option value="">All apps</option></select>
+  <a class="btn" id="dl" href="/report.md?days=7" download="language-tax-report.md">Download report</a>
+</header>
+<main>
+  <div id="content"></div>
+  <footer>
+    Counts only: no prompt or answer text is stored, and nothing leaves this machine. English equivalents come from the
+    <a href="https://neurotitan.in/cost" target="_blank" rel="noopener">Language Cost Index</a> (204 languages, 8 tokenizers).
+    Text whose language is not detected counts as English, so the tax shown is a floor.
+  </footer>
+</main>
+<div id="tip"></div>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const n = (x) => Math.round(x || 0).toLocaleString("en-US");
+const pct = (x, d = 1) => ((x || 0) * 100).toFixed(d) + "%";
+const usd = (x) => x == null ? "n/a" : (x >= 1 ? "$" + x.toLocaleString("en-US", {minimumFractionDigits:2, maximumFractionDigits:2}) : "$" + x.toFixed(4));
+let days = 7, app = "", appsLoaded = false;
+
+function setup(proxy) {
+  const base = location.origin;
+  return `<div class="empty">
+    <h2>No calls recorded yet</h2>
+    <p>Connect your app in one of two ways. Both keep everything on this machine.</p>
+    <div class="card">
+      <b>Python: one line</b>
+      <pre>import yaptax
+from openai import OpenAI          # or: from anthropic import Anthropic
+
+client = yaptax.watch(OpenAI(), app="support-bot")</pre>
+      <b>Any language: change the base URL</b>
+      <pre>OPENAI_BASE_URL=${esc(base)}/v1
+ANTHROPIC_BASE_URL=${esc(base)}/anthropic</pre>
+      <span class="muted">Your key stays in your own requests; yaptax forwards them to ${esc(proxy ? proxy.openai : "the provider")} unchanged.
+      Optional headers: <code>x-yaptax-app</code> (a label) and <code>x-yaptax-lang</code> (the users' language).</span>
+    </div></div>`;
+}
+
+function kpis(s) {
+  const t = s.total, m = s.month_factor;
+  const money = t.cost != null;
+  let out = `<div class="kpis">
+    <div class="kpi hero"><div class="label">Language tax</div><div class="value">${pct(t.tax_share)}</div>
+      <div class="sub">of all tokens: ${n(t.tax_tokens)} tokens that English would not need</div></div>
+    <div class="kpi"><div class="label">Tokens</div><div class="value">${n(t.tokens)}</div>
+      <div class="sub">${n(t.calls)} calls${s.failed ? `, ${n(s.failed)} failed` : ""}</div></div>`;
+  if (money) out += `<div class="kpi"><div class="label">Tax in dollars</div><div class="value">${usd(t.tax_cost)}</div>
+      <div class="sub">of ${usd(t.cost)} spend${t.priced_calls < t.calls ? ` (${n(t.priced_calls)} priced calls)` : ""}</div></div>`;
+  else out += `<div class="kpi"><div class="label">Tax in dollars</div><div class="value muted">set prices</div>
+      <div class="sub"><code>yaptax monitor price MODEL IN OUT</code> (USD per 1M tokens)</div></div>`;
+  out += `<div class="kpi"><div class="label">At this rate, 30 days</div><div class="value">${m ? n(t.tax_tokens * m) : "<span class='muted'>n/a</span>"}</div>
+      <div class="sub">${m ? "tax tokens" + (money ? ", " + usd(t.tax_cost * m) : "") + " (projection)" : "needs a day of traffic"}</div></div>
+  </div>`;
+  return out;
+}
+
+function chart(s) {
+  const d = s.by_day;
+  if (!d.length) return "";
+  const W = 1120, H = 180, pad = 28, max = Math.max(...d.map((x) => x.tokens)) || 1;
+  const bw = Math.min(46, (W - pad) / d.length - 6);
+  let bars = "";
+  d.forEach((x, i) => {
+    const xx = pad + i * ((W - pad) / d.length) + 3;
+    const hEng = (x.english_tokens / max) * (H - 24), hTax = (x.tax_tokens / max) * (H - 24);
+    const info = esc(`${x.day}: ${n(x.tokens)} tokens, ${n(x.tax_tokens)} tax (${pct(x.tokens ? x.tax_tokens / x.tokens : 0)}), ${n(x.calls)} calls`);
+    bars += `<g data-tip="${info}">
+      <rect x="${xx - 2}" y="0" width="${bw + 4}" height="${H}" fill="transparent"/>
+      <rect x="${xx}" y="${H - hEng}" width="${bw}" height="${Math.max(hEng - 1, 0)}" fill="var(--eng)" rx="2"/>
+      <rect x="${xx}" y="${H - hEng - hTax}" width="${bw}" height="${Math.max(hTax - 1, 0)}" fill="var(--ink)" rx="2"/>
+    </g>`;
+  });
+  const lbl = d.length <= 14 ? d.map((x, i) => `<text x="${pad + i * ((W - pad) / d.length) + 3 + bw / 2}" y="${H + 16}" font-size="11" text-anchor="middle" fill="#8a8a8a">${x.day.slice(5)}</text>`).join("") : "";
+  return `<h2>Tokens per day</h2><div class="card"><div class="legend"><span><i style="background:var(--ink)"></i>Language tax</span><span><i style="background:var(--eng)"></i>What English would need</span></div>
+    <div id="chart"><svg viewBox="0 0 ${W} ${H + 22}" width="100%" role="img" aria-label="Tokens per day">
+      <line x1="${pad}" x2="${W}" y1="${H}" y2="${H}" stroke="#e4e4e4"/>${bars}${lbl}</svg></div></div>`;
+}
+
+function tips(s) {
+  if (!s.advice.length) return "";
+  return `<h2>What to change</h2><div class="tips">` + s.advice.map((a) => `<div class="tip ${a.kind === "note" ? "note" : ""}">
+    <b>${esc(a.title)}</b>${esc(a.detail).replace(/`([^`]+)`/g, "<code>$1</code>")}
+    ${a.kind !== "note" ? `<div class="size">About ${n(a.tokens)} tokens in this window (${pct(a.share_of_all)} of all)${a.month_tokens ? `, about ${n(a.month_tokens)} a month at this rate` : ""}</div>` : ""}
+  </div>`).join("") + `</div>`;
+}
+
+function langTable(s) {
+  const max = Math.max(...s.languages.map((r) => r.tax_share), 0.0001);
+  return `<h2>By language</h2><div class="card"><table><thead><tr><th>Language</th><th class="n">Calls</th><th class="n">Tokens</th><th class="n">Tax tokens</th><th>Tax share</th><th class="hide-sm">Models</th></tr></thead><tbody>` +
+    s.languages.map((r) => `<tr><td>${esc(r.name)}${r.approx ? `<span class="tag" title="Calls to models the Index does not measure yet are scored with the GPT-4o tokenizer's ratios">${r.approx_share >= 1 ? "approx" : pct(r.approx_share, 0) + " approx"}</span>` : ""}</td>
+      <td class="n">${n(r.calls)}</td><td class="n">${n(r.tokens)}</td><td class="n">${n(r.tax_tokens)}</td>
+      <td style="white-space:nowrap"><span class="bar" style="width:${Math.max(2, (r.tax_share / max) * 90)}px"></span>${pct(r.tax_share)}</td>
+      <td class="hide-sm muted">${esc(r.models.slice(0, 3).join(", "))}</td></tr>`).join("") + `</tbody></table></div>`;
+}
+
+function modelTable(s) {
+  return `<h2>By model</h2><div class="card"><table><thead><tr><th>Model</th><th>Tokenizer</th><th class="n">Calls</th><th class="n">Tokens</th><th class="n">Tax share</th><th class="n">Spend</th></tr></thead><tbody>` +
+    s.models.map((r) => `<tr><td>${esc(r.model)}</td><td>${esc(r.tokenizer)}${r.basis === "approx" ? '<span class="tag">approx</span>' : ""}</td>
+      <td class="n">${n(r.calls)}</td><td class="n">${n(r.tokens)}</td><td class="n">${pct(r.tax_share)}</td><td class="n">${r.price ? usd(r.cost) : '<span class="muted">no price</span>'}</td></tr>`).join("") + `</tbody></table></div>`;
+}
+
+function appTable(s) {
+  if (s.apps.length < 2 && (!s.apps.length || s.apps[0].app === "(no label)")) return "";
+  return `<h2>By app</h2><div class="card"><table><thead><tr><th>App</th><th class="n">Calls</th><th class="n">Tokens</th><th class="n">Tax share</th></tr></thead><tbody>` +
+    s.apps.map((r) => `<tr><td>${esc(r.app)}</td><td class="n">${n(r.calls)}</td><td class="n">${n(r.tokens)}</td><td class="n">${pct(r.tax_share)}</td></tr>`).join("") + `</tbody></table></div>`;
+}
+
+function templateTable(s) {
+  if (!s.templates.length) return "";
+  return `<h2>System prompts <span class="muted" style="text-transform:none;letter-spacing:0">(fingerprints only)</span></h2><div class="card"><table><thead><tr><th>Fingerprint</th><th>Language</th><th class="n">Tokens</th><th class="n">Sends</th><th class="n">Cached tokens</th></tr></thead><tbody>` +
+    s.templates.slice(0, 10).map((r) => `<tr><td><code>${esc(r.template)}</code></td><td>${esc(r.name)}</td><td class="n">${n(r.tokens)}</td><td class="n">${n(r.sends)}</td><td class="n">${n(r.cached_tokens)}</td></tr>`).join("") + `</tbody></table></div>`;
+}
+
+async function load() {
+  let s;
+  try {
+    const r = await fetch(`/api/summary?days=${days}&app=${encodeURIComponent(app)}${appsLoaded ? "" : "&apps=1"}`);
+    s = await r.json();
+  } catch (e) { return; }
+  $("#ver").textContent = s.version ? "v" + s.version : "";
+  if (!appsLoaded && s.apps_all) {
+    appsLoaded = true;
+    for (const a of s.apps_all) { const o = document.createElement("option"); o.value = a === "(no label)" ? "" : a; o.textContent = a; if (o.value) $("#app").appendChild(o); }
+  }
+  $("#dl").href = `/report.md?days=${days}&app=${encodeURIComponent(app)}`;
+  const banner = s.demo ? `<div class="tip note" style="margin-bottom:18px"><b>Demo data</b>Sample support messages written by NeuroTitan Labs, not real traffic. Run <code>yaptax monitor</code> and connect your app to see your own numbers.</div>` : "";
+  $("#content").innerHTML = s.total.calls ? banner + kpis(s) + chart(s) + tips(s) + langTable(s) + appTable(s) + modelTable(s) + templateTable(s) : setup(s.proxy);
+}
+
+document.querySelectorAll("#range button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll("#range button").forEach((x) => x.classList.remove("on"));
+  b.classList.add("on"); days = +b.dataset.d; load();
+});
+$("#app").onchange = (e) => { app = e.target.value; load(); };
+document.addEventListener("mousemove", (e) => {
+  const g = e.target.closest && e.target.closest("[data-tip]"), tip = $("#tip");
+  if (!g) { tip.style.display = "none"; return; }
+  tip.textContent = g.getAttribute("data-tip"); tip.style.display = "block";
+  tip.style.left = Math.min(e.clientX + 12, innerWidth - tip.offsetWidth - 8) + "px"; tip.style.top = (e.clientY + 14) + "px";
+});
+load(); setInterval(load, 10000);
+</script>
+</body>
+</html>

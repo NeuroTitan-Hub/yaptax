@@ -32,7 +32,8 @@ INSTRUCTIONS = (
     "yaptax measures the 'language tax': the extra tokens a language other than English costs for the same "
     "meaning, and cuts wasted tokens from prompts without changing what they say. Use measure_text for a "
     "prompt or message the user pastes, measure_file for a file of prompts on this computer, slim_prompt to "
-    "shorten a prompt losslessly, and language_ratios to compare tokenizers for one language. Counts are "
+    "shorten a prompt losslessly, language_ratios to compare tokenizers for one language, and "
+    "language_tax_report for the user's own recorded traffic (from yaptax monitor or yaptax.watch). Counts are "
     "exact for the GPT tokenizers (o200k: GPT-4o/4.1/5, o3; cl100k: GPT-4/3.5); English equivalents come from "
     "the Language Cost Index averages. Claude and Gemini counts need the user's API key and are optional. "
     "Report numbers as the tool gives them and pass on its notes."
@@ -174,6 +175,31 @@ def language_ratios(language: str) -> dict:
             "source": f"Language Cost Index v{data['version']}, https://neurotitan.in/cost"}
 
 
+def language_tax_report(days: float = 7, app: str | None = None) -> dict:
+    """The language tax on the traffic yaptax monitor recorded on this computer, with what to change."""
+    from .monitor import report
+    from .monitor.ledger import Ledger, default_path
+
+    path = default_path()
+    if not path.exists():
+        return {"calls": 0, "note": "Nothing recorded on this computer yet. In Python: client = "
+                                    "yaptax.watch(OpenAI()); from any language: run `yaptax monitor` and set "
+                                    "OPENAI_BASE_URL=http://127.0.0.1:8788/v1. `yaptax monitor demo` shows sample data."}
+    s = Ledger(path).summary(days=days, app=app)
+    t = s["total"]
+    return {
+        "calls": t["calls"], "days": days, "tokens": t["tokens"], "tax_tokens": round(t["tax_tokens"]),
+        "tax_share": f"{t['tax_share']:.1%}", "spend_usd": t["cost"], "tax_usd": t["tax_cost"],
+        "languages": [{"language": r["name"], "calls": r["calls"], "tokens": r["tokens"],
+                       "tax_share": f"{r['tax_share']:.1%}", "models": r["models"]} for r in s["languages"][:15]],
+        "what_to_change": [{"title": a["title"], "detail": a["detail"], "tokens_in_window": round(a["tokens"])}
+                           for a in s["advice"]],
+        "report_markdown": report.render(s),
+        "note": "Counts only: no prompt text is stored. Text whose language is not detected counts as English, so "
+                "the tax is a floor. Dollar figures need the user's own prices (yaptax monitor price).",
+    }
+
+
 # ---------- the server ----------
 
 
@@ -223,6 +249,14 @@ def build_server():
         Mistral NeMo, ...), sorted from fewest tokens. 204 languages."""
         usage.record("mcp")
         return language_ratios(language)
+
+    @server.tool(name="language_tax_report")
+    def language_tax_report_tool(days: float = 7, app: str | None = None) -> dict:
+        """The user's own language tax: what their real AI traffic (recorded on this computer by yaptax monitor
+        or yaptax.watch) cost in tokens per language, how much was language tax, and what to change. days: the
+        window (default 7). app: one app label only. Includes a ready-to-share markdown report."""
+        usage.record("mcp")
+        return language_tax_report(days, app)
 
     return server
 
