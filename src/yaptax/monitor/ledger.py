@@ -156,6 +156,28 @@ class Ledger:
             self._db.commit()
         return n
 
+    def import_rows(self, rows) -> int:
+        """Add rows exported from another ledger (counts only). Unknown keys are ignored; returns rows added."""
+        n = 0
+        with self._lock:
+            for r in rows:
+                row = {k: r[k] for k in COLUMNS if k in r}
+                if set(row) != set(COLUMNS):
+                    continue
+                self._db.execute(f"INSERT INTO calls ({', '.join(row)}) VALUES ({', '.join('?' for _ in row)})",
+                                 tuple(row.values()))
+                n += 1
+            self._db.commit()
+        return n
+
+    def export(self, path: str | Path, since: float = 0.0) -> int:
+        """Write every row since `since` to a JSON Lines file of counts (no text), for combining elsewhere."""
+        rows = self.rows(since)
+        with open(path, "w", encoding="utf-8") as f:
+            for r in rows:
+                f.write(json.dumps({k: r[k] for k in COLUMNS}) + "\n")
+        return len(rows)
+
     # -- reading
 
     def rows(self, since: float = 0.0, app: str | None = None) -> list[dict]:
@@ -175,6 +197,27 @@ class Ledger:
         now = now or time.time()
         return summarise(self.rows(now - days * 86400, app), days, prices if prices is not None else load_prices(),
                          now, app)
+
+
+COLUMNS = ("ts", "source", "app", "provider", "model", "tokenizer", "basis", "lang", "lang_source",
+           "prompt_tokens", "completion_tokens", "reasoning_tokens", "cached_tokens", "eng_prompt",
+           "eng_completion", "slim_tokens", "template", "template_lang", "template_tokens", "usage_reported",
+           "streamed", "latency_ms", "status")
+
+
+def combine(paths) -> Ledger:
+    """One in-memory ledger from several ledger files (.db) and/or exports (.jsonl), e.g. one per server."""
+    led = Ledger(":memory:")
+    for p in paths:
+        p = Path(p)
+        if not p.exists():
+            raise FileNotFoundError(f"no such ledger or export: {p}")
+        if p.suffix.lower() in (".jsonl", ".json", ".ndjson"):
+            with open(p, encoding="utf-8") as f:
+                led.import_rows(json.loads(line) for line in f if line.strip())
+        else:
+            led.import_rows(Ledger(p).rows(0))
+    return led
 
 
 def score(*, source: str, provider: str, model: str, pairs: list, usage_numbers: dict | None, answer: str = "",

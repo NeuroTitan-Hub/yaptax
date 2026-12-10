@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import os
+import secrets
 import sys
 import threading
 import webbrowser
 from pathlib import Path
 
 from . import report
-from .ledger import Ledger, load_prices, prices_path, set_price
+from .ledger import Ledger, combine, load_prices, prices_path, set_price
 
 USAGE = """yaptax monitor                       proxy and dashboard on http://127.0.0.1:8788 (needs yaptax[router])
 yaptax monitor demo                  a week of sample traffic in the dashboard, in seconds
 yaptax monitor report --days 7       the Language Tax Report (markdown) from your own traffic
+yaptax monitor export --out a.jsonl  this machine's counts (no text), to combine with other servers
+yaptax monitor report --ledger a.jsonl --ledger b.jsonl    one report for several servers
 yaptax monitor price gpt-4o 2.50 10  your price for a model, USD per 1M input and output tokens
 yaptax monitor prices                the prices you have set
 yaptax monitor clear --yes           delete every recorded call"""
@@ -22,7 +26,7 @@ def add_parser(sub) -> None:
     mo = sub.add_parser("monitor", help="measure the language tax on your real AI traffic (proxy, dashboard, "
                                         "report)", description=USAGE, formatter_class=_raw())
     mo.add_argument("action", nargs="?", default="serve",
-                    choices=["serve", "demo", "report", "price", "prices", "clear"])
+                    choices=["serve", "demo", "report", "export", "price", "prices", "clear"])
     mo.add_argument("values", nargs="*", help="for price: MODEL INPUT_PRICE OUTPUT_PRICE")
     mo.add_argument("--port", type=int, default=8788)
     mo.add_argument("--host", default="127.0.0.1",
@@ -31,12 +35,17 @@ def add_parser(sub) -> None:
                     help="where /v1 requests go: any OpenAI-compatible API (default: %(default)s)")
     mo.add_argument("--anthropic-upstream", default="https://api.anthropic.com",
                     help="where /anthropic requests go (default: %(default)s)")
-    mo.add_argument("--ledger", help="ledger file (default: in the yaptax settings folder; or YAPTAX_LEDGER)")
+    mo.add_argument("--ledger", action="append",
+                    help="ledger file (default: in the yaptax settings folder; or YAPTAX_LEDGER). Repeat it, or give "
+                         "exports (.jsonl), to combine several servers in one report or dashboard")
+    mo.add_argument("--token", default=os.environ.get("YAPTAX_MONITOR_TOKEN"),
+                    help="access token for the dashboard and proxy (or YAPTAX_MONITOR_TOKEN). Generated "
+                         "automatically when --host is not this machine")
     mo.add_argument("--no-proxy", action="store_true", help="dashboard only")
     mo.add_argument("--open", action="store_true", help="open the dashboard in the browser")
-    mo.add_argument("--days", type=float, default=7, help="report window in days (default: %(default)s)")
+    mo.add_argument("--days", type=float, help="report window in days (default 7); for export, only the last N days")
     mo.add_argument("--app", help="report on one app label only")
-    mo.add_argument("--out", help="write the report to this file instead of printing it")
+    mo.add_argument("--out", help="report or export: write to this file")
     mo.add_argument("--yes", action="store_true", help="confirm clear")
 
 
@@ -79,9 +88,26 @@ def run(args) -> int:
               "are sample support messages written by NeuroTitan Labs, not real data.")
         return _serve(args, led, proxy=False, demo=True)
 
-    led = Ledger(args.ledger) if args.ledger else Ledger()
+    paths = args.ledger or []
+    try:
+        led = combine(paths) if len(paths) > 1 or (paths and paths[0].lower().endswith((".jsonl", ".ndjson")))             else Ledger(paths[0] if paths else None)
+    except FileNotFoundError as e:
+        print(f"yaptax: {e}", file=sys.stderr)
+        return 2
+    combined = led.path == ":memory:"
+    if a == "export":
+        if not args.out:
+            print("yaptax: usage: yaptax monitor export --out FILE.jsonl [--days N]", file=sys.stderr)
+            return 2
+        import time
+
+        since = time.time() - args.days * 86400 if args.days else 0.0
+        n = led.export(args.out, since)
+        print(f"yaptax: wrote {n:,} calls (counts only, no text) to {args.out}. Combine: yaptax monitor report "
+              f"--ledger {args.out} --ledger OTHER.jsonl", file=sys.stderr)
+        return 0
     if a == "report":
-        md = report.render(led.summary(days=args.days, app=args.app))
+        md = report.render(led.summary(days=args.days or 7, app=args.app))
         if args.out:
             Path(args.out).write_text(md, encoding="utf-8")
             print(f"yaptax: wrote {args.out}", file=sys.stderr)
@@ -89,19 +115,35 @@ def run(args) -> int:
             print(md)
         return 0
     if a == "clear":
+        if combined:
+            print("yaptax: clear works on one ledger file at a time", file=sys.stderr)
+            return 2
         if not args.yes:
             print(f"yaptax: this deletes every recorded call in {led.path}. Run again with --yes to confirm.",
                   file=sys.stderr)
             return 2
         print(f"yaptax: deleted {led.clear():,} calls from {led.path}")
         return 0
-    return _serve(args, led, proxy=not args.no_proxy)
+    if combined and not args.no_proxy:
+        print("yaptax: several ledgers combined: showing the dashboard only (no proxy).", file=sys.stderr)
+    return _serve(args, led, proxy=not args.no_proxy and not combined)
+
+
+LOCAL = {"127.0.0.1", "localhost", "::1"}
 
 
 def _serve(args, led: Ledger, proxy: bool, demo: bool = False) -> int:
     url = f"http://{args.host}:{args.port}"
+    token = args.token
+    if not token and args.host not in LOCAL:
+        token = secrets.token_urlsafe(18)
+    open_url = f"{url}/?token={token}" if token else url
     if args.open or demo:
-        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+        threading.Timer(1.2, lambda: webbrowser.open(open_url)).start()
+    if token:
+        print(f"yaptax: access token required (listening on {args.host}). Dashboard: {open_url}\n"
+              f"        Proxy: send the header x-yaptax-token: {token}, or use the base URL {url}/t/{token}/v1\n"
+              f"        Keep it stable across restarts with --token or YAPTAX_MONITOR_TOKEN.")
     if proxy:
         try:
             import uvicorn
@@ -118,14 +160,14 @@ def _serve(args, led: Ledger, proxy: bool, demo: bool = False) -> int:
               f"  Anthropic:  ANTHROPIC_BASE_URL={url}/anthropic\n"
               f"  Python:     client = yaptax.watch(OpenAI())   (no proxy needed)\n"
               f"Counts only: no prompt text is stored. Ledger: {led.path}")
-        app = create_app(led, args.openai_upstream, args.anthropic_upstream)
+        app = create_app(led, args.openai_upstream, args.anthropic_upstream, token=token)
         uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
         return 0
     from . import web
 
     print(f"yaptax monitor dashboard on {url}/  (ledger: {led.path})" + ("  [demo data]" if demo else ""))
     try:
-        web.serve(led, args.host, args.port, extra={"demo": True} if demo else None)
+        web.serve(led, args.host, args.port, extra={"demo": True} if demo else None, token=token)
     except KeyboardInterrupt:
         pass
     return 0

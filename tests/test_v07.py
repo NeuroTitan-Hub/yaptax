@@ -386,3 +386,58 @@ def test_mcp_language_tax_report(tmp_path, monkeypatch):
     r = mcp_server.language_tax_report(days=7)
     assert r["calls"] == 6 and r["languages"][0]["language"] == "Tamil"
     assert "## By language" in r["report_markdown"] and r["what_to_change"]
+
+
+# ---------------------------------------------------------------- access token and combining servers
+
+def test_web_token_check(led):
+    assert web.respond("/api/summary", {}, {}, led)[0] == 200  # no token set: open, as on 127.0.0.1
+    assert web.respond("/api/summary", {}, {}, led, token="s3cret")[0] == 401
+    assert web.respond("/", {}, {}, led, token="s3cret")[0] == 401
+    assert web.respond("/health", {}, {}, led, token="s3cret")[0] == 200
+    assert web.respond("/api/summary", {}, {"X-Yaptax-Token": "s3cret"}, led, token="s3cret")[0] == 200
+    assert web.respond("/api/summary", {}, {"x-yaptax-token": "wrong"}, led, token="s3cret")[0] == 401
+    status, _, _, more = web.respond("/", {"token": "s3cret"}, {}, led, token="s3cret")
+    assert status == 303 and "yaptax_token=s3cret" in more["Set-Cookie"] and "HttpOnly" in more["Set-Cookie"]
+    assert web.respond("/report.md", {}, {"cookie": "a=b; yaptax_token=s3cret"}, led, token="s3cret")[0] == 200
+
+
+@pytest.mark.anyio
+async def test_proxy_token(led):
+    from yaptax.monitor.proxy import create_app
+
+    seen, transport = _upstream()
+    app = create_app(led, "http://up/v1", "http://anth", transport=transport, token="s3cret")
+    msg = {"model": "gpt-4o", "messages": [{"role": "user", "content": HINDI}]}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://mon") as c:
+        assert (await c.post("/v1/chat/completions", json=msg)).status_code == 401
+        assert (await c.get("/api/summary")).status_code == 401
+        assert (await c.get("/health")).status_code == 200
+        r = await c.post("/v1/chat/completions", json=msg, headers={"x-yaptax-token": "s3cret"})
+        assert r.status_code == 200
+        r = await c.post("/t/s3cret/v1/chat/completions", json=msg)
+        assert r.status_code == 200
+        assert (await c.post("/t/nope/v1/chat/completions", json=msg)).status_code == 401
+        assert (await c.get("/api/summary", headers={"x-yaptax-token": "s3cret"})).status_code == 200
+    assert len(seen) == 2 and all("x-yaptax-token" not in s.headers for s in seen)
+
+
+def test_export_and_combine_servers(tmp_path, capsys):
+    a, b = tmp_path / "a.db", tmp_path / "b.db"
+    _fill(Ledger(a), 3, "gpt-4", TAMIL)
+    _fill(Ledger(b), 5, "gpt-4o", HINDI)
+    ex = tmp_path / "b.jsonl"
+    assert cli.main(["monitor", "export", "--ledger", str(b), "--out", str(ex)]) == 0
+    lines = ex.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 5 and set(json.loads(lines[0])) == set(L.COLUMNS)
+    both = L.combine([a, ex])
+    assert len(both.rows()) == 8
+    assert {r["name"] for r in both.summary()["languages"]} >= {"Tamil", "Hindi"}
+    out = tmp_path / "r.md"
+    assert cli.main(["monitor", "report", "--ledger", str(a), "--ledger", str(ex), "--out", str(out)]) == 0
+    md = out.read_text(encoding="utf-8")
+    assert "Tamil" in md and "Hindi" in md
+    assert cli.main(["monitor", "report", "--ledger", str(tmp_path / "missing.db")]) in (0, 2)
+    assert cli.main(["monitor", "report", "--ledger", str(a), "--ledger", str(tmp_path / "nope.jsonl")]) == 2
+    assert cli.main(["monitor", "clear", "--ledger", str(a), "--ledger", str(ex), "--yes"]) == 2
+    assert cli.main(["monitor", "export", "--ledger", str(a)]) == 2
