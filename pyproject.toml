@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "yaptax"
-version = "0.6.0"
+version = "0.7.0"
 description = "Measure and cut the language tax in AI prompts: compare GPT, Claude and Gemini token costs per language, slim prompts, and route each language to the cheapest model."
 readme = "README.md"
 license = "MIT"
@@ -37,4 +37,4 @@ yaptax = "yaptax.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-yaptax = ["data/*.json", "router/*.json", "router/*.html"]
+yaptax = ["data/*.json", "router/*.json", "router/*.html", "monitor/*.html"]

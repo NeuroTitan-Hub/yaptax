@@ -17,6 +17,10 @@
     yaptax router --config router.toml           the router in front of your real models (your own keys)
     yaptax mcp install                           use yaptax inside Claude Desktop (no API key); needs yaptax[mcp]
     yaptax skill                                 a Claude Skill .zip to upload in claude.ai (web, desktop, mobile)
+    yaptax monitor demo                          see the live language-tax dashboard on sample traffic
+    yaptax monitor                               measure your real traffic: a local proxy plus dashboard
+                                                 (in Python, one line instead: client = yaptax.watch(OpenAI()))
+    yaptax monitor report --days 7               the Language Tax Report from your own traffic
 
 Everything runs on your machine. Your text is never uploaded to us. (The claude and gemini tokenizers send
 the text being counted to Anthropic or Google, with your key, because those tokenizers are not public.)
@@ -390,6 +394,10 @@ def main(argv: list[str] | None = None) -> int:
     sk = sub.add_parser("skill", help="build a Claude Skill .zip to upload in the Claude app (claude.ai)")
     sk.add_argument("--out", default="yaptax-skill.zip", help="zip to write (default: %(default)s)")
 
+    from .monitor import cli as monitor_cli
+
+    monitor_cli.add_parser(sub)
+
     args = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -430,6 +438,10 @@ def _run(args) -> int:
         return 0
     if args.cmd == "slim":
         return _slim_cmd(args)
+    if args.cmd == "monitor":
+        from .monitor import cli as monitor_cli
+
+        return monitor_cli.run(args)
     if args.cmd in ("router", "demo"):
         return _router_cmd(args)
     if args.cmd == "quality":

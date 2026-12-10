@@ -118,7 +118,7 @@ def test_server_lists_four_tools():
     pytest.importorskip("mcp")
     server = mcp_server.build_server()
     names = {t.name for t in asyncio.run(server.list_tools())}
-    assert names == {"measure_text", "measure_file", "slim_prompt", "language_ratios"}
+    assert names == {"measure_text", "measure_file", "slim_prompt", "language_ratios", "language_tax_report"}
 
 
 def test_real_mcp_client_over_stdio(tmp_path):

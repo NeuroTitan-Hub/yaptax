@@ -27,7 +27,7 @@ ENDPOINT = "https://migswpcyqacltkcdridr.supabase.co/rest/v1/rpc/yaptax_ping"
 # A publishable key: it can only call yaptax_ping (insert one counted row); it cannot read anything.
 PUBLISHABLE_KEY = "sb_publishable_KE5rSelCyisvCyttY1JcZQ_8krck1IS"
 COMMANDS = {"measure", "check", "ratios", "router", "demo", "quality", "slim", "providers", "tokens",
-            "mcp", "skill"}
+            "mcp", "skill", "monitor"}
 CI_VARS = ("CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL", "TF_BUILD", "PYTEST_CURRENT_TEST")
 
 _pending: list[threading.Thread] = []
