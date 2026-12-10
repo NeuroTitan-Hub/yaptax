@@ -9,6 +9,9 @@ a key. Answers come back unchanged, streamed or not. On the way, the call is red
 local ledger. Optional request headers (removed before forwarding):
     x-yaptax-app: support-bot      a label for the product or feature
     x-yaptax-lang: es              the users' language, when you know it
+
+With an access token (yaptax monitor --token, or automatic when listening beyond this machine), proxy requests
+need it too: send x-yaptax-token, or put it in the base URL: http://HOST:8788/t/TOKEN/v1
 """
 
 from __future__ import annotations
@@ -35,7 +38,8 @@ _DROP_RESP = {"content-length", "content-encoding", "transfer-encoding", "connec
 
 
 def create_app(ledger: Ledger, openai_upstream: str = OPENAI_UPSTREAM, anthropic_upstream: str = ANTHROPIC_UPSTREAM,
-               transport: httpx.AsyncBaseTransport | None = None, provider_name: str | None = None) -> FastAPI:
+               transport: httpx.AsyncBaseTransport | None = None, provider_name: str | None = None,
+               token: str | None = None) -> FastAPI:
     client = httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(600.0, connect=15.0))
 
     @asynccontextmanager
@@ -50,15 +54,17 @@ def create_app(ledger: Ledger, openai_upstream: str = OPENAI_UPSTREAM, anthropic
 
     for path in ("/", "/api/summary", "/report.md", "/health"):
         async def page(request: Request, _p=path):
-            status, ctype, body = web.handle(_p, dict(request.query_params), ledger, info)
-            return Response(body, status_code=status, media_type=ctype)
+            status, ctype, body, more = web.respond(_p, dict(request.query_params), dict(request.headers), ledger,
+                                                    token, info)
+            return Response(body, status_code=status, media_type=ctype, headers=more)
         app.add_api_route(path, page, methods=["GET"])
 
     async def forward(request: Request, upstream: str, sub: str, provider: str):
         started = time.time()
         raw = await request.body()
         headers = {k: v for k, v in request.headers.items()
-                   if k.lower() not in _DROP_REQ and not k.lower().startswith("x-yaptax-")}
+                   if k.lower() not in _DROP_REQ and not k.lower().startswith("x-yaptax-")
+                   and not (k.lower() == "cookie" and web.COOKIE in v)}
         app_label = request.headers.get("x-yaptax-app", "")
         hint = request.headers.get("x-yaptax-lang")
         kind = MEASURED.get(sub) if request.method == "POST" else None
@@ -136,13 +142,31 @@ def create_app(ledger: Ledger, openai_upstream: str = OPENAI_UPSTREAM, anthropic
                     record(model, None, "", False, 200)
         return Response(r.content, status_code=r.status_code, headers=_resp_headers(r))
 
-    @app.api_route("/v1/{sub:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
-    async def openai_route(sub: str, request: Request):
-        return await forward(request, info["openai"], sub, oa_provider)
+    def denied(request: Request, path_token: str | None) -> JSONResponse | None:
+        presented = path_token or request.headers.get("x-yaptax-token", "")
+        if web.token_ok(token, presented):
+            return None
+        return JSONResponse({"error": {"message": "yaptax monitor needs its access token: send x-yaptax-token or "
+                                                  "use the base URL http://HOST:PORT/t/TOKEN/v1",
+                                       "type": "yaptax_auth_error"}}, status_code=401)
 
-    @app.api_route("/anthropic/{sub:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+    methods = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+
+    @app.api_route("/v1/{sub:path}", methods=methods)
+    async def openai_route(sub: str, request: Request):
+        return denied(request, None) or await forward(request, info["openai"], sub, oa_provider)
+
+    @app.api_route("/anthropic/{sub:path}", methods=methods)
     async def anthropic_route(sub: str, request: Request):
-        return await forward(request, info["anthropic"], sub, "anthropic")
+        return denied(request, None) or await forward(request, info["anthropic"], sub, "anthropic")
+
+    @app.api_route("/t/{tok}/v1/{sub:path}", methods=methods)
+    async def openai_route_t(tok: str, sub: str, request: Request):
+        return denied(request, tok) or await forward(request, info["openai"], sub, oa_provider)
+
+    @app.api_route("/t/{tok}/anthropic/{sub:path}", methods=methods)
+    async def anthropic_route_t(tok: str, sub: str, request: Request):
+        return denied(request, tok) or await forward(request, info["anthropic"], sub, "anthropic")
 
     return app
 

@@ -50,6 +50,7 @@ That is `examples/support.jsonl`, ten short customer-support messages.
 | `yaptax monitor demo` | The live language-tax dashboard on a week of sample traffic, in seconds |
 | `yaptax monitor` | A local proxy and dashboard for your real traffic: set `OPENAI_BASE_URL=http://127.0.0.1:8788/v1` (or `ANTHROPIC_BASE_URL=http://127.0.0.1:8788/anthropic`). In Python, `yaptax.watch(client)` instead. Proxy needs `yaptax[router]` |
 | `yaptax monitor report --days 7 --out report.md` | The Language Tax Report from your own traffic |
+| `yaptax monitor export --out a.jsonl` | This machine's counts (no text), to combine servers: `yaptax monitor report --ledger a.jsonl --ledger b.jsonl` |
 | `yaptax monitor price gpt-4o 2.50 10` | Your price for a model (USD per 1M input and output tokens), so the dashboard shows dollars |
 | `yaptax mcp install` | Use yaptax inside Claude Desktop, no API key (`yaptax mcp config` for other MCP apps) |
 | `yaptax skill` | A Claude Skill `.zip` to upload in claude.ai, so yaptax works in the Claude app on any device |
@@ -102,6 +103,18 @@ yaptax monitor --openai-upstream https://generativelanguage.googleapis.com/v1bet
 ```
 
 Optional proxy headers, removed before forwarding: `x-yaptax-app` (a label) and `x-yaptax-lang` (the users' language).
+
+**On a shared server.** By default the monitor listens only on its own machine. If you run it with `--host 0.0.0.0`, it creates an access token and prints it. Set your own with `--token` or `YAPTAX_MONITOR_TOKEN` so it stays the same after a restart.
+- Open the dashboard once as `http://HOST:8788/?token=TOKEN`. A cookie then remembers it.
+- Proxy requests send the header `x-yaptax-token: TOKEN`, or use the base URL `http://HOST:8788/t/TOKEN/v1`.
+
+**Several servers, one report.** Each server keeps its own ledger. To see them together:
+
+```
+yaptax monitor export --out server-a.jsonl          # on each server: counts only, no text
+yaptax monitor report --ledger server-a.jsonl --ledger server-b.jsonl --out report.md
+yaptax monitor --no-proxy --ledger server-a.jsonl --ledger server-b.jsonl   # or one dashboard for all of them
+```
 
 **What you get**
 - **Dashboard:** language-tax share, tokens per day split into "what English would need" and "language tax", and tables by language, app, model and system prompt.
