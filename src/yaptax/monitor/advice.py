@@ -4,7 +4,6 @@ traffic in the window, and how that number was reached."""
 from __future__ import annotations
 
 from .. import index
-from . import measure
 
 IN_USE = ("o200k", "cl100k", "qwen3", "deepseek-v3", "mistral-nemo")  # tokenizers of models people use today
 MIN_CUT = 0.2      # a tokenizer switch is only worth a quality check when it cuts at least 20% of the tokens
@@ -62,15 +61,16 @@ def build(s: dict) -> list[dict]:
         code = t["lang"]
         if code in ("", "eng_Latn", "unknown") or code not in langs:
             continue
-        r_o, r_t = measure.ratio(code, "o200k"), measure.ratio(code, t["tokenizer"])
-        per_send = t["tokens"] * (r_t - 1) / r_o
+        per_send = t["tokens"] - t["english_tokens"]
+        r_t = t["tokens"] / t["english_tokens"] if t["english_tokens"] else 1.0
         if r_t <= 1.05 or per_send < 20:
             continue
+        on = " and ".join(t["tokenizers"]) + (", on average" if len(t["tokenizers"]) > 1 else "")
         tips.append(_tip(
             "template", f"System prompt {t['template']} is in {t['name']}",
             f"It was sent {t['sends']:,} times, about {t['tokens']:,} tokens each. Written in English, the same "
             f"instructions would need about {per_send:,.0f} fewer tokens per call (Index ratio {r_t:.2f}x on "
-            f"{t['tokenizer']}). Keep the line \"answer in the user's language\", and check answers with "
+            f"{on}). Keep the line \"answer in the user's language\", and check answers with "
             f"`yaptax quality` before switching.", per_send * t["sends"], s))
 
     # 3. Long system prompts that repeat but are rarely billed at the cached rate.

@@ -347,14 +347,19 @@ def summarise(rows: list[dict], days: float, prices: dict, now: float, app: str 
 
     templates = []
     for fp, rs in _group([r for r in ok if r["template"]], lambda r: r["template"]).items():
+        # The ledger keeps o200k counts. Show what the models that received the prompt were sent, using the
+        # Index ratios, averaged over the sends when the same prompt went to more than one tokenizer.
+        n_o, t_lang = rs[0]["template_tokens"], rs[0]["template_lang"]
+        english = n_o / measure.ratio(t_lang, "o200k")
         templates.append({
             "template": fp, "sends": len(rs), "lang": rs[0]["template_lang"],
             "name": names.get(rs[0]["template_lang"], rs[0]["template_lang"] or "?"),
-            "tokens": rs[0]["template_tokens"], "cached_tokens": sum(r["cached_tokens"] for r in rs),
+            "tokens": round(english * sum(measure.ratio(t_lang, r["tokenizer"]) for r in rs) / len(rs)),
+            "english_tokens": english, "cached_tokens": sum(r["cached_tokens"] for r in rs),
             "prompt_tokens": sum(r["prompt_tokens"] for r in rs),
             "models": sorted({r["model"] for r in rs}),
             "providers": sorted({r["provider"] for r in rs}),
-            "tokenizer": rs[0]["tokenizer"],
+            "tokenizers": sorted({r["tokenizer"] for r in rs}),
         })
     templates.sort(key=lambda t: -(t["tokens"] * t["sends"]))
 
