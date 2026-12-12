@@ -109,7 +109,7 @@ class Request:
     slim_share: float     # share of the prompt's tokens `yaptax slim` would remove without changing meaning
     template: str         # 10-hex fingerprint of the system prompt, "" when there is none
     template_lang: str
-    template_tokens: int  # o200k tokens of the system prompt
+    template_tokens: int  # o200k tokens of the system prompt; ledger.summary converts them to the model's
 
 
 def analyse_request(pairs: list[tuple[str, str]], model: str, hint: str | None = None) -> Request:

@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 import yaptax
-from yaptax import cli
+from yaptax import cli, tokenizers
 from yaptax.monitor import advice, demo, ledger as L, measure, report, web
 from yaptax.monitor.ledger import Ledger, score
 
@@ -251,6 +251,46 @@ def test_hindi_system_prompt_advice_and_money(led):
     s = led.summary(days=7, prices={"gpt-4o": (2.5, 10.0)})
     assert any(a["kind"] == "template" for a in s["advice"])
     assert s["total"]["cost"] > 0 and 0 < s["total"]["tax_cost"] < s["total"]["cost"]
+
+
+SYS_HI = "आप एक सहायक हैं। ग्राहक की भाषा में संक्षेप में उत्तर दें। " * 6
+
+
+def test_system_prompt_tokens_are_on_the_models_tokenizer(led):
+    """0.7.0 showed the o200k count for every model, so a cl100k prompt could "save" more tokens than it had."""
+    _fill(led, 12, "gpt-4", HINDI, system=SYS_HI)
+    s = led.summary(days=7, prices={})
+    row = s["templates"][0]
+    real = tokenizers.counter("cl100k")(SYS_HI)
+    assert row["tokens"] == pytest.approx(real, rel=0.25)          # estimated from the Index ratios
+    assert row["tokens"] > 2 * tokenizers.counter("o200k")(SYS_HI)
+    tip = next(a for a in s["advice"] if a["kind"] == "template")
+    assert 0 < tip["tokens"] < row["tokens"] * row["sends"]
+    assert f"about {row['tokens']:,} tokens each" in tip["detail"]
+
+
+def test_system_prompt_sent_to_two_tokenizers_is_averaged(led):
+    _fill(led, 10, "gpt-4o", HINDI, system=SYS_HI)
+    alone = led.summary(days=7, prices={})["templates"][0]["tokens"]
+    _fill(led, 10, "gpt-4", HINDI, system=SYS_HI)
+    s = led.summary(days=7, prices={})
+    row = s["templates"][0]
+    assert len(s["templates"]) == 1 and row["sends"] == 20
+    assert row["tokenizers"] == ["cl100k", "o200k"]
+    on_gpt4 = alone * measure.ratio("hin_Deva", "cl100k") / measure.ratio("hin_Deva", "o200k")
+    assert row["tokens"] == pytest.approx((alone + on_gpt4) / 2, abs=1)
+    tip = next(x for x in s["advice"] if x["kind"] == "template")
+    assert "on cl100k and o200k, on average" in tip["detail"]
+    # 0.7.0 priced every send as if it went to the first model
+    english = alone / measure.ratio("hin_Deva", "o200k")
+    assert tip["tokens"] == pytest.approx(10 * (alone - english) + 10 * (on_gpt4 - english), rel=0.02)
+
+
+def test_english_system_prompt_count_is_unchanged(led):
+    sys_en = "You are a helpful support agent. Answer briefly. " * 6
+    _fill(led, 6, "gpt-4", HINDI, system=sys_en)
+    row = led.summary(days=7, prices={})["templates"][0]
+    assert row["tokens"] == tokenizers.counter("o200k")(sys_en)
 
 
 def test_window_excludes_old_calls(led):
