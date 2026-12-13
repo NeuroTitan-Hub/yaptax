@@ -1,0 +1,37 @@
+name: Language request
+description: Ask for a language, a tokenizer or better support for one
+labels: ["language"]
+body:
+  - type: markdown
+    attributes:
+      value: Issues are public. Do not paste private prompts.
+  - type: input
+    id: language
+    attributes:
+      label: Language
+      description: Name, and the FLORES-200 code if you know it (for example hin_Deva)
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What do you need
+      options:
+        - A language that is missing from the Index
+        - A number for a language that looks wrong
+        - A tokenizer or model that is missing
+        - Detecting this language in my own prompts
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: How would you use it
+      description: What product serves users in this language, and which model do you use today?
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Can you help check the result?
+      options:
+        - label: I read this language and can check a few examples

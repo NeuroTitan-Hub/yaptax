@@ -1,0 +1,37 @@
+name: Wrong number
+description: A ratio, token count or percentage looks wrong
+labels: ["wrong-number"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Use made-up or public text, not private prompts.
+        The Language Cost Index uses 1,012 FLORES-200 sentences, so a single short text can differ from the average. Please say which case yours is.
+  - type: input
+    id: version
+    attributes:
+      label: yaptax version
+      description: Output of `yaptax --version`
+    validations:
+      required: true
+  - type: input
+    id: language
+    attributes:
+      label: Language and tokenizer
+      placeholder: Hindi (hin_Deva) on o200k
+    validations:
+      required: true
+  - type: textarea
+    id: number
+    attributes:
+      label: The number you see, and where
+      description: The command and its output, or the README or website line.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: The number you expected, and why
+      description: A link to the source, or the way you counted it yourself. If you do not know, say so.
+    validations:
+      required: true
