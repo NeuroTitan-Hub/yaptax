@@ -40,6 +40,7 @@ from .store import Store
 
 RELOAD_SECONDS = 5.0
 MAX_PARALLEL_CHECKS = 4
+EMPTY = "empty answer"
 
 
 class PolicyError(ValueError):
@@ -217,9 +218,10 @@ class Autopilot:
 
     # --- checking answers, after the user has theirs ---------------------------------------------------------
 
-    def after(self, a: Assignment | None, body: dict, served: str, text: str, cost: float) -> None:
-        """Maybe compare this answer with the other model's, in the background."""
-        if a is None or not a.model or not self.cfg.judge or random.random() >= a.check:
+    def after(self, a: Assignment | None, body: dict, served: str, text: str | None, cost: float) -> None:
+        """Maybe compare this answer with the other model's, in the background. `text` is None when the user left
+        before the answer was complete: half an answer can not be compared."""
+        if a is None or text is None or not a.model or not self.cfg.judge or random.random() >= a.check:
             return
         if (len(self._tasks) >= MAX_PARALLEL_CHECKS or not self.store.ap_can_afford(self.cfg.max_check_share)
                 or not self.store.ap_claim_check(a)):
@@ -238,12 +240,12 @@ class Autopilot:
         messages = body["messages"]
         r = await self._call(other, messages, body)
         spent = engine.cost(other, r.prompt_tokens, r.completion_tokens)
+        if r.error and not (r.error == EMPTY and other is cand):
+            self.store.ap_check(a, None, 0.0, 0.0, spent)   # an outage says nothing about how good the answers are
+            return
         good: bool | None
         if served == cand.name:
             cand_text, base_text, cand_cost, base_cost = text, r.text, cost, spent
-            if not r.ok:                                    # nothing to compare with
-                self.store.ap_check(a, None, 0.0, 0.0, spent)
-                return
         else:
             cand_text, base_text, cand_cost, base_cost = r.text, text, spent, cost
         if not cand_text.strip() or quality.language_ok(a.lang, cand_text) is False:
@@ -296,7 +298,7 @@ def http_caller(client, claude):
             u = data.get("usage") or {}
             text = data["choices"][0]["message"].get("content") or ""
             return quality.Reply(text, int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0),
-                                 None if text.strip() else "empty answer")
+                                 None if text.strip() else EMPTY)
         except Exception as e:  # noqa: BLE001 - a failed check must never disturb the router
             return quality.Reply(error=type(e).__name__)
     return call

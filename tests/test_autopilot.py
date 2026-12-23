@@ -203,6 +203,33 @@ async def test_streaming_is_measured_and_checked(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_an_outage_is_not_a_bad_answer(tmp_path):
+    app, store, _, _ = make(tmp_path, policy(exposure=0.0, check=1.0, stop=[[3, 1]]), {"fail": {"gpt"}})
+    await send(app, 8)
+    c = store.ap_export()["checks"][0]
+    assert (c["judged"], c["dropped"]) == (0, 8) and store.ap_halts() == {}
+
+
+@pytest.mark.anyio
+async def test_half_an_answer_is_not_judged(tmp_path):
+    """The user closed the page, or the provider hung up: the stream never reached its end."""
+    class Cut(Provider):
+        async def handle_async_request(self, request):
+            r = await super().handle_async_request(request)
+            if not self.seen[-1].get("stream"):
+                return r
+            whole = (await r.aread()).decode()
+            return httpx.Response(200, text=whole[:whole.index("data: [DONE]")][: len(whole) // 2])
+
+    cfg = config.from_dict(cfg_dict(tmp_path, policy(exposure=1.0, check=1.0)))
+    store = Store(":memory:")
+    app = create_app(cfg, store=store, transport=Cut(cfg))
+    await send(app, 3, stream=True)
+    e = store.ap_export()
+    assert e["checks"] == [] and sum(c["n"] for c in e["cells"]) == 3      # the cost still counts
+
+
+@pytest.mark.anyio
 async def test_a_model_that_is_down_costs_its_own_group(tmp_path):
     app, store, _, _ = make(tmp_path, policy(exposure=1.0), {"fail": {"gpt"}})
     assert set(await send(app, 3)) == {"qwen"}            # users still get answers

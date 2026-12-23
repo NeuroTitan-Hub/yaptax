@@ -78,7 +78,7 @@ def create_app(cfg: Config, store: Store | None = None, transport: httpx.AsyncBa
 
     def log(d: engine.Decision, pinned: bool, status: int, usage: dict | None, started: float, fell_back: bool,
             answer_text: str = "", ap: Assignment | None = None, body: dict | None = None,
-            shown: str = "") -> engine.Outcome | None:
+            shown: str | None = None) -> engine.Outcome | None:
         if status >= 400:
             store.record(lang=d.lang, lang_source=d.lang_source, model=d.chosen.name, baseline=cfg.baseline,
                          pinned=int(pinned), prompt_tokens=0, completion_tokens=0, usage_reported=0, cost=0.0,
@@ -225,7 +225,8 @@ def create_app(cfg: Config, store: Store | None = None, transport: httpx.AsyncBa
                             yield piece
                     finally:
                         log(attempt, pinned, 200 if "usage" in sink else 502, sink.get("usage"), started,
-                            fell_back, sink.get("text", ""), ap, body, sink.get("text", ""))
+                            fell_back, sink.get("text", ""), ap, body,
+                            sink.get("text", "") if "usage" in sink else None)
 
                 return StreamingResponse(cgen(), media_type="text/event-stream",
                                          headers={"x-yaptax-model": attempt.chosen.name, "x-yaptax-lang": attempt.lang})
@@ -249,11 +250,12 @@ def create_app(cfg: Config, store: Store | None = None, transport: httpx.AsyncBa
                 return JSONResponse(_safe_json_bytes(content), status_code=r.status_code)
 
             async def gen(r=r, attempt=attempt, fell_back=i > 0):
-                usage, parts, shown = None, [], []
+                usage, parts, shown, whole = None, [], [], False
                 try:
                     async for line in r.aiter_lines():
                         if line.startswith("data:"):
                             chunk = line[5:].strip()
+                            whole = whole or chunk == "[DONE]"
                             if chunk and chunk != "[DONE]":
                                 try:
                                     obj = json.loads(chunk)
@@ -270,7 +272,8 @@ def create_app(cfg: Config, store: Store | None = None, transport: httpx.AsyncBa
                         yield (line + "\n").encode("utf-8")
                 finally:
                     await r.aclose()
-                    log(attempt, pinned, 200, usage, started, fell_back, "".join(parts), ap, body, "".join(shown))
+                    log(attempt, pinned, 200, usage, started, fell_back, "".join(parts), ap, body,
+                        "".join(shown) if whole else None)
 
             return StreamingResponse(gen(), media_type="text/event-stream",
                                      headers={"x-yaptax-model": attempt.chosen.name, "x-yaptax-lang": attempt.lang})
