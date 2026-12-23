@@ -1,6 +1,6 @@
 """yaptax: measure how many more tokens your non-English users cost. By NeuroTitan Labs."""
 
-__version__ = "0.7.1"
+__version__ = "0.8.0"
 
 
 def watch(client, app: str = "", language: str | None = None, ledger=None, provider: str | None = None):
