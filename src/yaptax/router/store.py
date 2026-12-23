@@ -61,6 +61,9 @@ class Store:
     def __init__(self, path: str | Path = ":memory:"):
         self._lock = threading.Lock()
         self._db = sqlite3.connect(str(path), check_same_thread=False)
+        # Write-ahead log: a request no longer waits for the disk. A power cut can lose the last few rows of the log.
+        self._db.execute("PRAGMA journal_mode = WAL")
+        self._db.execute("PRAGMA synchronous = NORMAL")
         self._db.executescript(SCHEMA + AP_SCHEMA)
         # running totals, so that deciding on a check never has to add up the whole table
         self._ap_spent = self._db.execute("SELECT COALESCE(SUM(y), 0) FROM ap_units").fetchone()[0]
