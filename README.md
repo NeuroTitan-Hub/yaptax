@@ -12,6 +12,8 @@ yaptax measure --text "मेरा ऑर्डर कहाँ है? मु�
 yaptax measure prompts.jsonl                                       # then on your own prompts
 ```
 
+**New in 0.8: `yaptax autopilot`, switch to a cheaper model only when its answers hold up.** The router checks the new model's answers in the background, sends it part of the traffic by chance, goes back by itself if the answers are bad, and prints a savings receipt that anyone can recompute. Try it without keys: `pip install "yaptax[router]"`, then `yaptax autopilot demo`. See [Autopilot](#autopilot-switch-only-when-the-answers-hold-up-and-prove-the-saving).
+
 **New in 0.7: `yaptax monitor`, the language tax on your real traffic.** One line in Python, or one base URL from any language, and every AI call your product makes is measured on your own machine: tokens per language, how many are language tax, which system prompts and models cost the most, and what to change. It shows a live dashboard and writes a shareable Language Tax Report. No prompt text is stored, and nothing leaves your machine. See [yaptax monitor](#yaptax-monitor-the-language-tax-on-your-real-traffic).
 
 ```python
