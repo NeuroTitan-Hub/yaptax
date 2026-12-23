@@ -41,6 +41,7 @@ from .store import Store
 RELOAD_SECONDS = 5.0
 MAX_PARALLEL_CHECKS = 4
 EMPTY = "empty answer"
+JUDGE_TOKENS = 2048      # room for a judge that thinks first, and a limit on what one vote can cost
 
 
 class PolicyError(ValueError):
@@ -268,7 +269,7 @@ class Autopilot:
         votes, spent = [], 0.0
         for x, y in ((base, cand), (cand, base)):
             r = await self._call(jm, [{"role": "user", "content": quality.JUDGE_PROMPT.format(question=question, a=x, b=y)}],
-                                 {})
+                                 {"max_tokens": JUDGE_TOKENS})
             spent += engine.cost(jm, r.prompt_tokens, r.completion_tokens)
             votes.append(quality._parse_vote(r.text) if r.ok else None)
         if None in votes:
