@@ -62,6 +62,9 @@ class Store:
         self._lock = threading.Lock()
         self._db = sqlite3.connect(str(path), check_same_thread=False)
         self._db.executescript(SCHEMA + AP_SCHEMA)
+        # running totals, so that deciding on a check never has to add up the whole table
+        self._ap_spent = self._db.execute("SELECT COALESCE(SUM(y), 0) FROM ap_units").fetchone()[0]
+        self._ap_checks = self._db.execute("SELECT COALESCE(SUM(check_cost), 0) FROM ap_checks").fetchone()[0]
 
     def record(self, **row) -> None:
         row.setdefault("ts", time.time())
@@ -138,6 +141,7 @@ class Store:
 
     def ap_add(self, a, cost: float, estimates: dict[str, float]) -> None:
         now = time.time()
+        self._ap_spent += cost
         self._write(
             ("INSERT INTO ap_units VALUES (?,?,?,?,?,?,?,?,?,1,0) ON CONFLICT (unit, epoch) DO UPDATE SET "
              "y = y + excluded.y, requests = requests + 1, last = excluded.last",
@@ -155,12 +159,11 @@ class Store:
 
     def ap_can_afford(self, share: float) -> bool:
         """Checks may cost at most this share of what the router has spent so far."""
-        spent = self._rows("SELECT COALESCE(SUM(y), 0) s FROM ap_units")[0]["s"]
-        checks = self._rows("SELECT COALESCE(SUM(check_cost), 0) s FROM ap_checks")[0]["s"]
-        return checks < share * spent
+        return self._ap_checks < share * self._ap_spent
 
     def ap_check(self, a, good: bool | None, base_cost: float, cand_cost: float, check_cost: float) -> None:
         judged = good is not None
+        self._ap_checks += check_cost
         self._write(("INSERT INTO ap_checks VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT (lang, model, epoch) DO UPDATE SET "
                      "judged = judged + excluded.judged, good = good + excluded.good, "
                      "dropped = dropped + excluded.dropped, base_cost = base_cost + excluded.base_cost, "

@@ -154,7 +154,8 @@ def create_app(cfg: Config, store: Store | None = None, transport: httpx.AsyncBa
         elif pilot.on:
             d, ap = pilot.assign(body, d, request.headers.get("x-yaptax-conversation"))
         baseline_d = replace(d, chosen=cfg.models[cfg.baseline])
-        tries = [d] if d.chosen.name == cfg.baseline or pinned else [d, baseline_d]
+        no_fallback = d.chosen.name == cfg.baseline or pinned or cfg.denied(d.lang, cfg.baseline)
+        tries = [d] if no_fallback else [d, baseline_d]
 
         extra = {"x-yaptax-slim-saved-tokens": str(slim_saved)} if cfg.slim else {}
         if body.get("stream"):

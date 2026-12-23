@@ -12,7 +12,9 @@ You can write the policy by hand (`yaptax autopilot init`), or have it planned f
 
 What a policy can not do: it can only name models that are in your own config and allowed for that language. It
 holds no addresses and no keys, and it can not pick the judge. So a policy can never send your prompts anywhere
-you have not already set up yourself.
+you have not already set up yourself. Your `deny` rules hold for the control group and for the judge too.
+
+A checked request is sent to both models and to the judge, so checks cost money. `max_check_share` caps that.
 
 Requests with tools, images or a required output format stay on the baseline: the checks here compare plain
 answers, so nothing else is switched on their evidence.
@@ -189,6 +191,9 @@ class Autopilot:
                ) -> tuple[engine.Decision, Assignment | None]:
         """The model for this request. A conversation keeps its group, so nobody switches model mid-chat."""
         self.refresh()
+        ok = {m.name for m in self.cfg.allowed(d.lang)}
+        if self.cfg.baseline not in ok:
+            return d, None          # your rules keep the baseline out of this language, so there is no control group
         base = replace(d, chosen=self.cfg.models[self.cfg.baseline])
         if not in_scope(body):
             return base, None
@@ -198,9 +203,11 @@ class Autopilot:
         if entry is None or self._stopped(lang, entry):
             return base, Assignment(unit, lang, "observe", "hold", "", d.baseline.est_cost, 0.0)
         treat = int(unit[:12], 16) / 16 ** 12 < entry.exposure
+        usable = entry.model in ok  # a chat can change language: your rules for the new one still hold
+        check = entry.check if usable and not self.cfg.denied(d.lang, self.cfg.judge or "") else 0.0
         a = Assignment(unit, lang, entry.epoch(self.cfg.baseline), "treat" if treat else "hold", entry.model,
-                       d.baseline.est_cost, entry.check)
-        return (replace(d, chosen=self.cfg.models[entry.model]) if treat else base), a
+                       d.baseline.est_cost, check)
+        return (replace(d, chosen=self.cfg.models[entry.model]) if treat and usable else base), a
 
     def _stopped(self, lang: str, entry: Entry) -> bool:
         return self._halted.get((lang, entry.model), 0.0) > self.policy.based_on

@@ -180,12 +180,16 @@ def receipt(counts: dict) -> str:
     """A savings receipt in markdown. Anyone with the same counts gets the same receipt."""
     import hashlib
     import json
+    import time
 
     from . import __version__, index
 
     names = {c: x.name for c, x in index.languages().items()}
     p = prove(counts)
     L = ["# Savings receipt", ""]
+    if counts.get("first") and counts.get("last"):
+        a, b = (time.strftime("%Y-%m-%d", time.gmtime(counts[k])) for k in ("first", "last"))
+        L += [f"{a} to {b} (UTC)" if a != b else f"{a} (UTC)", ""]
     if not p.claimable:
         L += [f"**Nothing proven yet.** A claim needs at least {MIN_UNITS} conversations on the new model and "
               f"{MIN_UNITS} in the control group, in the same language.", ""]
@@ -212,7 +216,7 @@ def receipt(counts: dict) -> str:
         L.append(f"| {names.get(lg, lg)} | {m} | {sum(x.treated for x in xs):,} | {sum(x.held for x in xs):,} | "
                  + (_usd(sum(x.saving for x in ok)) if ok else "too few yet")
                  + f" | {judged:,} | {f'{good / judged:.0%}' if judged else 'n/a'} |")
-    core = {k: counts.get(k) for k in ("baseline", "cells", "checks")}
+    core = {k: counts.get(k) for k in ("baseline", "first", "last", "cells", "checks")}
     digest = hashlib.sha256(json.dumps(core, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     L += ["", "How this was measured: conversations were assigned by chance to the new model or to the control group, "
               "at the same time, so a change in traffic can not look like a saving. Prices are the ones in the router "

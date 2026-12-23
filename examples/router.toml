@@ -34,6 +34,12 @@ tokenizer = "qwen3"
 input_per_million = 0.0             # for self-hosting, your cost per 1M tokens on your own hardware
 output_per_million = 0.0
 
+# Autopilot: check, split-test and prove a switch on live traffic (see the README). Off unless you set a policy file.
+# [autopilot]
+# policy = "policy.json"        # yaptax autopilot init --config router.toml --lang hi --model deepseek --out policy.json
+# judge = "gpt-4o"              # compares answers; one of the models above
+# max_check_share = 0.10        # checks may cost at most this share of the spending
+
 # Per-language rules, ideally from an audit of answer quality. Without rules, every model is allowed.
 # [languages.hin_Deva]
 # allow = ["gpt-4o", "deepseek"]

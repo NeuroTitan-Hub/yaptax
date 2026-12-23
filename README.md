@@ -69,6 +69,8 @@ That is `examples/support.jsonl`, ten short customer-support messages.
 | `yaptax demo --open` | The router on a fake provider, with a live savings dashboard (needs `yaptax[router]`) |
 | `yaptax router --config router.toml` | The router in front of your real models, with your own keys |
 | `yaptax quality --config router.toml prompts.jsonl --judge MODEL --rules rules.toml` | Do the cheaper models answer as well, per language? Writes `allow` rules for the router (needs `yaptax[router]`) |
+| `yaptax autopilot demo` | A cheaper model is checked, split-tested, stopped if it is bad, and its saving proven. Fake models, no keys |
+| `yaptax autopilot init`, `export`, `prove` | The same on your own traffic (see below) |
 | `yaptax quality --demo` | The quality report on the fake provider: no keys, nothing paid |
 
 **Input:** `.jsonl`, `.json`, `.csv`, `.tsv`, or plain text with one prompt per line (`-` reads stdin).
@@ -205,7 +207,46 @@ How it decides:
 - **Privacy:** the log keeps language, models, token counts, costs and timing. No prompt or answer text, and keys stay in your environment.
 - **Endpoints:** `POST /v1/chat/completions` (streaming supported), `GET /v1/models`, `GET /stats`, and the dashboard at `/`.
 
-What it doesn't do yet: route by latency, or re-check quality on live traffic by itself (run `yaptax quality` again when models or prompts change).
+What it doesn't do yet: route by latency.
+
+### Autopilot: switch only when the answers hold up, and prove the saving
+
+Picking the cheapest model saves money, but it leaves two questions open. Are the answers still good, on your real traffic, this week? And how much did it really save? A before-and-after comparison can't tell you, because traffic changes too.
+
+```bash
+yaptax autopilot demo      # fake models, no keys, nothing paid
+```
+
+With autopilot on, the router works on one model per language, in steps you control:
+
+1. **Check, with no user affected.** Everyone still gets your baseline. For some conversations the new model answers too, in the background, and a judge model compares the two answers, twice, with the order swapped. An answer in the wrong language counts as bad.
+2. **Split.** Part of the conversations go to the new model, picked by chance. The rest stay on the baseline as a control group, at the same time, with the same kind of users. A conversation never switches model halfway.
+3. **Stop by itself.** Too many bad answers and the language goes back to the baseline at once.
+4. **Prove.** `yaptax autopilot prove` compares the two groups and prints a savings receipt: the best estimate, a range that stays right however often you look, the cost of the checks, and the part that is proven.
+
+```toml
+[autopilot]                      # in router.toml
+policy = "policy.json"
+judge = "gpt-4o"                 # one of your [[models]]
+max_check_share = 0.10           # checks may cost at most 10% of what the router spends
+```
+
+```bash
+yaptax autopilot init --config router.toml --lang hi --model deepseek --out policy.json   # step 1, for Hindi
+yaptax router --config router.toml
+yaptax autopilot init --config router.toml --lang hi --model deepseek --exposure 0.5 --out policy.json   # step 2
+yaptax autopilot prove --config router.toml
+yaptax autopilot export --config router.toml --out counts.json     # counts only: anyone can recompute the receipt
+```
+
+Good to know:
+- Send `x-yaptax-conversation: <any id>` so a whole chat stays together. Without it, chats are told apart by their first message.
+- A claim needs at least 100 conversations in each group. Small savings need more.
+- A checked request goes to both models and the judge, all from your own config, and costs money. Your `allow` and `deny` rules hold there too.
+- Requests with tools, images or a fixed output format stay on the baseline: the checks compare plain answers.
+- The judge is a model and can be wrong. Read some answers yourself too (`yaptax quality --pairs`).
+- The database keeps counts, costs and verdicts, and a salted hash per conversation that is never exported. No text.
+- The maths is in [`proof.py`](https://github.com/NeuroTitan-Hub/yaptax/blob/main/src/yaptax/proof.py), with nothing hidden.
 
 ### Quality check: cheaper, but as good?
 

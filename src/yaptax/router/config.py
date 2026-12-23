@@ -68,6 +68,9 @@ class Config:
         names = [n for n in names if n not in rule.deny]
         return [self.models[n] for n in names] or [self.models[self.baseline]]
 
+    def denied(self, lang: str, model: str) -> bool:
+        return model in self.languages.get(lang, LanguageRule()).deny
+
 
 class ConfigError(ValueError):
     pass

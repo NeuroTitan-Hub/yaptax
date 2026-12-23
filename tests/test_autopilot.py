@@ -238,6 +238,34 @@ def test_a_policy_can_not_add_models_or_break_the_router(tmp_path):
     assert a.policy.id == "p1" and "JSON" in a.error      # the working policy stays
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("deny,may_see", [(["qwen"], {"gpt", "judge"}), (["judge"], {"gpt", "qwen"}), (["gpt"], {"qwen", "judge"})])
+async def test_deny_rules_hold_for_the_control_group_and_the_judge(tmp_path, deny, may_see):
+    d = {**cfg_dict(tmp_path, policy(check=1.0)), "languages": {HIN: {"deny": deny}}}
+    cfg = config.from_dict(d)
+    p = Provider(cfg)
+    app = create_app(cfg, store=Store(":memory:"), transport=p)
+    await send(app, 15)
+    assert {b["model"] for b in p.seen} <= may_see
+
+
+@pytest.mark.anyio
+async def test_a_chat_that_changes_language_still_follows_the_rules(tmp_path):
+    d = {**cfg_dict(tmp_path, policy(exposure=1.0, check=1.0)), "languages": {"tam_Taml": {"deny": ["gpt", "judge"]}}}
+    cfg = config.from_dict(d)
+    p = Provider(cfg)
+    app = create_app(cfg, store=Store(":memory:"), transport=p)
+    async with http(app) as c:
+        h = {"x-yaptax-conversation": "one"}
+        a = await c.post("/v1/chat/completions", json=body(1), headers={**h, "x-yaptax-lang": "hi"})
+        await app.state.autopilot.drain()
+        before = len(p.seen)
+        b = await c.post("/v1/chat/completions", json=body(1), headers={**h, "x-yaptax-lang": "ta"})
+        await app.state.autopilot.drain()
+    assert a.headers["x-yaptax-model"] == "gpt" and b.headers["x-yaptax-model"] == "qwen"
+    assert {x["model"] for x in p.seen[before:]} == {"qwen"}
+
+
 def test_an_expired_policy_returns_to_the_baseline():
     p = autopilot.Policy("x", {HIN: autopilot.Entry("gpt", 1.0)}, expires=1000.0)
     assert p.entry(HIN, now=999) and p.entry(HIN, now=1001) is None
@@ -311,6 +339,18 @@ def test_width_is_wider_than_an_ordinary_interval_and_finite():
     assert all(math.isfinite(proof.width(n)) and proof.width(n) > 2.8 for n in (200, 5000, 10**6))
 
 
+def test_the_demo_stops_the_broken_model_and_proves_the_good_one(capsys):
+    from yaptax.router import autopilot_demo
+
+    lines = []
+    counts = autopilot_demo.run(out=lines.append)
+    assert [h["model"] for h in counts["halts"]] == ["cheap-b"]
+    assert any("out for Tamil" in x for x in lines)
+    assert not any(c["arm"] == "treat" for c in counts["cells"] if c["lang"] == "tam_Taml")   # no user saw it
+    p = proof.prove(counts, lang=HIN)
+    assert 0 < p.proven < p.saving and proof.prove(counts, lang="tam_Taml").proven == 0
+
+
 def test_cli_init_export_prove(tmp_path, capsys, monkeypatch):
     toml = tmp_path / "router.toml"
     db = (tmp_path / "r.db").as_posix()
@@ -321,6 +361,9 @@ def test_cli_init_export_prove(tmp_path, capsys, monkeypatch):
     assert main(["autopilot", "init", "--config", str(toml), "--lang", "hi", "--model", "gpt", "--out", str(pol)]) == 0
     assert autopilot.load_policy(pol, config.load(toml)).languages[HIN].exposure == 0
     assert main(["autopilot", "init", "--config", str(toml), "--lang", "hi", "--model", "nope"]) == 2
+    assert main(["autopilot", "init", "--config", str(toml), "--lang", "hi"]) == 2
+    assert main(["autopilot", "init", "--config", str(toml), "--out", str(tmp_path / "count.json")]) == 0
+    assert autopilot.load_policy(tmp_path / "count.json", config.load(toml)).languages == {}
     assert main(["autopilot", "export", "--config", str(toml)]) == 1        # router never ran
     f1, f2 = tmp_path / "a.json", tmp_path / "b.json"
     for f, s in ((f1, 1), (f2, 2)):
