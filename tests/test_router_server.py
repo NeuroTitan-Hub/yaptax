@@ -14,8 +14,9 @@ HINDI = "मेरा ऑर्डर कहाँ है? मुझे अप�
 AMHARIC = "ትዕዛዜ የት ነው? ገንዘቤን መመለስ እፈልጋለሁ።"
 
 
-def make(fail=None):
+def make(fail=None, **extra):
     cfg = config.from_dict({
+        **extra,
         "baseline": "qwen",
         "models": [
             {"name": "qwen", "base_url": "http://mock/v1", "tokenizer": "qwen3", "input_per_million": 1, "output_per_million": 2},
@@ -76,6 +77,14 @@ async def test_falls_back_to_baseline_when_chosen_model_is_down():
     s = store.summary()
     assert s["requests"] == 1 and s["failed"] == 1
     assert s["recent"][0]["fell_back"] == 1
+
+
+@pytest.mark.anyio
+async def test_never_falls_back_to_a_model_the_rules_deny():
+    app, store = make(fail={"gpt"}, languages={"hin_Deva": {"deny": ["qwen"]}})
+    async with client(app) as c:
+        r = await c.post("/v1/chat/completions", json=chat(HINDI))
+    assert r.status_code == 503 and store.summary()["requests"] == 0
 
 
 @pytest.mark.anyio

@@ -17,6 +17,7 @@
     yaptax router --config router.toml           the router in front of your real models (your own keys)
     yaptax mcp install                           use yaptax inside Claude Desktop (no API key); needs yaptax[mcp]
     yaptax skill                                 a Claude Skill .zip to upload in claude.ai (web, desktop, mobile)
+    yaptax autopilot demo                        switch a language only when answers hold up, and prove the saving
     yaptax monitor demo                          see the live language-tax dashboard on sample traffic
     yaptax monitor                               measure your real traffic: a local proxy plus dashboard
                                                  (in Python, one line instead: client = yaptax.watch(OpenAI()))
@@ -365,6 +366,20 @@ def main(argv: list[str] | None = None) -> int:
     de.add_argument("--no-serve", action="store_true", help="print the summary and exit")
     de.add_argument("--open", action="store_true", help="open the dashboard in your browser")
 
+    pl = sub.add_parser("autopilot", help="switch languages only when the answers hold up, and prove the saving")
+    pl.add_argument("action", choices=["demo", "init", "export", "prove"],
+                    help="demo: see it work, no keys; init: write a starter policy; export: counts only, no text; "
+                         "prove: the saving, with its range")
+    pl.add_argument("files", nargs="*", help="prove: exports to combine (default: this router's own database)")
+    pl.add_argument("--config", help="router TOML file")
+    pl.add_argument("--lang", help="init: the language to try, like hi or hin_Deva "
+                                       "(leave out to switch nothing and only count)")
+    pl.add_argument("--model", help="init: the model to try for it")
+    pl.add_argument("--exposure", type=float, default=0.0,
+                    help="init: share of conversations to switch (default 0: only check answers in the background)")
+    pl.add_argument("--check", type=float, default=0.05, help="init: chance to check a request (default %(default)s)")
+    pl.add_argument("--out", help="write here instead of printing")
+
     q = sub.add_parser("quality", help="check that cheaper models answer as well, per language, and write router rules")
     q.add_argument("file", nargs="?", help="prompts (.jsonl, .json, .csv, .tsv or text); not needed with --demo")
     q.add_argument("--config", help="router TOML file: the baseline and candidate models, prices and key variables")
@@ -446,6 +461,8 @@ def _run(args) -> int:
         return _router_cmd(args)
     if args.cmd == "quality":
         return _quality_cmd(args)
+    if args.cmd == "autopilot":
+        return _autopilot_cmd(args)
     if args.cmd == "skill":
         from . import skill
 
@@ -604,6 +621,60 @@ def _router_cmd(args) -> int:
     print(f"yaptax router on http://{args.host}:{args.port}  (OpenAI base URL: http://{args.host}:{args.port}/v1, "
           f"model 'yaptax-auto'; dashboard at /)")
     uvicorn.run(create_app(cfg), host=args.host, port=args.port, log_level="warning")
+    return 0
+
+
+def _autopilot_cmd(args) -> int:
+    import json
+
+    from . import proof
+    try:
+        from .router import autopilot, config as rconfig
+        from .router.store import Store
+    except ImportError:
+        print("yaptax: autopilot needs extra packages: pip install 'yaptax[router]'", file=sys.stderr)
+        return 2
+    if args.action == "demo":
+        from .router import autopilot_demo
+
+        print("\n" + proof.receipt(autopilot_demo.run()))
+        return 0
+    try:
+        if args.action == "prove" and args.files:
+            counts = autopilot.merge([json.loads(Path(f).read_text(encoding="utf-8")) for f in args.files])
+        else:
+            if not args.config:
+                print("yaptax: autopilot needs --config router.toml", file=sys.stderr)
+                return 2
+            cfg = rconfig.load(args.config)
+            if args.action == "init":
+                if bool(args.lang) != bool(args.model):
+                    print("yaptax: init needs --lang and --model together, for example --lang hi --model deepseek-v3",
+                          file=sys.stderr)
+                    return 2
+                counts = {"schema": 1, "id": "local", "baseline": cfg.baseline, "languages": {}}
+                if args.lang:
+                    counts["languages"][index.resolve(args.lang).code] = {
+                        "model": args.model, "exposure": args.exposure, "check": args.check,
+                        "stop": [[5, 1], [10, 5], [20, 13], [40, 30]]}
+                notes = autopilot.parse_policy(counts, cfg).notes
+                if notes:
+                    print(f"yaptax: {'; '.join(notes)}", file=sys.stderr)
+                    return 2
+            else:
+                if not Path(cfg.database).exists():
+                    print(f"yaptax: no router database at {cfg.database}. Run the router first.", file=sys.stderr)
+                    return 1
+                counts = autopilot.export(cfg, Store(cfg.database))
+    except (OSError, ValueError, KeyError) as e:
+        print(f"yaptax: {e.args[0] if isinstance(e, KeyError) and e.args else e}", file=sys.stderr)
+        return 2
+    text = proof.receipt(counts) if args.action == "prove" else json.dumps(counts, indent=1) + "\n"
+    if args.out:
+        Path(args.out).write_text(text, encoding="utf-8", newline="\n")
+        print(f"yaptax: wrote {args.out}", file=sys.stderr)
+    else:
+        print(text)
     return 0
 
 

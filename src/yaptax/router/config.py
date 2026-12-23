@@ -57,6 +57,9 @@ class Config:
     languages: dict[str, LanguageRule] = field(default_factory=dict)
     database: str = "yaptax-router.db"
     slim: bool = False                     # apply `yaptax slim` rules to every request before forwarding it
+    policy: str | None = None              # [autopilot] policy file (see autopilot.py); None turns autopilot off
+    judge: str | None = None               # [autopilot] the model that compares answers; best one not being compared
+    max_check_share: float = 0.10          # [autopilot] checks may cost at most this share of the spending
     demo: bool = False                     # set by `yaptax demo`: fake provider, equal demo prices
 
     def allowed(self, lang: str) -> list[Model]:
@@ -64,6 +67,9 @@ class Config:
         names = list(self.models) if rule.allow is None else [n for n in rule.allow if n in self.models]
         names = [n for n in names if n not in rule.deny]
         return [self.models[n] for n in names] or [self.models[self.baseline]]
+
+    def denied(self, lang: str, model: str) -> bool:
+        return model in self.languages.get(lang, LanguageRule()).deny
 
 
 class ConfigError(ValueError):
@@ -113,7 +119,19 @@ def from_dict(d: dict) -> Config:
             if n not in models:
                 raise ConfigError(f"languages.{code} names unknown model {n!r}")
         langs[code] = LanguageRule(allow, deny)
+    ap = d.get("autopilot") or {}
+    unknown = set(ap) - {"policy", "judge", "max_check_share"}
+    if unknown:
+        raise ConfigError(f"[autopilot] does not know: {', '.join(sorted(unknown))}")
+    if ap.get("judge") is not None and ap["judge"] not in models:
+        raise ConfigError(f"[autopilot] judge {ap['judge']!r} is not one of the models")
+    max_check = float(ap.get("max_check_share", 0.10))
+    if not 0 <= max_check <= 1:
+        raise ConfigError("[autopilot] max_check_share must be from 0 to 1")
     return Config(
+        policy=ap.get("policy"),
+        judge=ap.get("judge"),
+        max_check_share=max_check,
         models=models,
         baseline=baseline,
         expected_output_tokens=int(d.get("expected_output_tokens", 300)),
