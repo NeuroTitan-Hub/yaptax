@@ -220,7 +220,7 @@ yaptax autopilot demo      # fake models, no keys, nothing paid
 With autopilot on, the router works on one model per language, in steps you control:
 
 1. **Check, with no user affected.** Everyone still gets your baseline. For some conversations the new model answers too, in the background, and a judge model compares the two answers, twice, with the order swapped. An answer in the wrong language counts as bad.
-2. **Split.** Part of the conversations go to the new model, picked by chance. The rest stay on the baseline as a control group, at the same time, with the same kind of users. A conversation never switches model halfway.
+2. **Split.** Part of the conversations go to the new model, picked by chance. The rest stay on the baseline as a control group, at the same time, with the same kind of users. A conversation keeps its model, unless that model is stopped or down, or you change the split.
 3. **Stop by itself.** Too many bad answers and the language goes back to the baseline at once.
 4. **Prove.** `yaptax autopilot prove` compares the two groups and prints a savings receipt: the best estimate, a range that stays right however often you look, the cost of the checks, and the part that is proven.
 
