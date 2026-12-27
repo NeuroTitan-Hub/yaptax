@@ -58,6 +58,7 @@ class Reply:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     error: str | None = None
+    calls: tuple = ()        # tool calls, see toolcalls.py
 
     @property
     def ok(self) -> bool:

@@ -216,7 +216,8 @@ What it doesn't do yet: route by latency.
 Picking the cheapest model saves money, but it leaves two questions open. Are the answers still good, on your real traffic, this week? And how much did it really save? A before-and-after comparison can't tell you, because traffic changes too.
 
 ```bash
-yaptax autopilot demo      # fake models, no keys, nothing paid
+yaptax autopilot demo              # fake models, no keys, nothing paid
+yaptax autopilot demo --tools      # the same for chats that use tools
 ```
 
 With autopilot on, the router works on one model per language, in steps you control:
@@ -245,10 +246,29 @@ Good to know:
 - Send `x-yaptax-conversation: <any id>` so a whole chat stays together. Without it, chats are told apart by their first message.
 - A claim needs at least 100 conversations in each group. Small savings need more.
 - A checked request goes to both models and the judge, all from your own config, and costs money. Your `allow` and `deny` rules hold there too.
-- Requests with tools, images or a fixed output format stay on the baseline: the checks compare plain answers.
+- Requests with images or a fixed output format stay on the baseline: the checks can't compare those.
 - The judge is a model and can be wrong. Read some answers yourself too (`yaptax quality --pairs`).
 - The database keeps counts, costs and verdicts, and a salted hash per conversation that is never exported. No text.
+- If autopilot sent a chat to the new model and that model returns any error, the baseline answers instead.
 - The maths is in [`proof.py`](https://github.com/NeuroTitan-Hub/yaptax/blob/main/src/yaptax/proof.py), with nothing hidden.
+
+#### Chats that use tools
+
+A model can write good answers and still call tools badly. So chats with tools (function calling) are a group of their own: `hin_Deva+tools` next to `hin_Deva`, with their own checks, split, stop and line on the receipt. They stay on your baseline until you add them (`--add` keeps what is already in the file):
+
+```bash
+yaptax autopilot init --config router.toml --lang hi --model deepseek --tools --add --out policy.json
+```
+
+The new model gets the same chat and the same tools, and says what it would do next. That step is then compared:
+
+- **The same calls** with the same arguments, and nothing new said to the user: good, and no judge is paid.
+- **A broken call:** a tool that doesn't exist, arguments that don't fit the tool's schema, or your `tool_choice` ignored. Bad, unless your baseline's own call is broken too.
+- **Anything else,** such as another value, a question instead of a call, or the final answer: the judge decides. It sees the whole chat, your tools and their results.
+
+yaptax never runs a tool. The model in a background check only says what it would call.
+
+Each chat is checked at one step, picked by chance. "Not worse" on the receipt counts steps, not whole chats. A chat has several steps and one bad one can spoil it, so these chats stop sooner than plain ones. Only `function` tools that your app runs are compared. A provider's built-in tools, such as web search, stay on the baseline.
 
 ### Quality check: cheaper, but as good?
 

@@ -97,13 +97,23 @@ def resolve_lang(messages: list, hint: str | None) -> tuple[str, str]:
     return (g, "unknown") if g == detect.UNKNOWN else (g, "guessed")
 
 
-def decide(cfg: Config, messages: list, lang_hint: str | None = None) -> Decision:
+@lru_cache(maxsize=128)
+def _tool_tokens(definitions: str, m: Model) -> int:
+    """An app sends the same tools with every request, so they are counted once."""
+    return count_tokens(definitions, m.tokenizer, "eng_Latn", m)[0]
+
+
+def decide(cfg: Config, messages: list, lang_hint: str | None = None, tools: str = "", calls: str = "") -> Decision:
+    """`tools` and `calls` are what the model reads besides the messages, see toolcalls.overhead: counted as English."""
     lang, source = resolve_lang(messages, lang_hint)
     text = message_text(messages)
     out_eng = cfg.expected_output_tokens
 
     def candidate(m: Model) -> Candidate:
         n_in, exact = count_tokens(text, m.tokenizer, lang, m)
+        if tools or calls:       # every provider writes these into the prompt its own way, so this is an estimate
+            n_in += _tool_tokens(tools, m) + count_tokens(calls, m.tokenizer, "eng_Latn", m)[0]
+            exact = False
         n_out = round(out_eng * model_ratio(m, lang))
         return Candidate(m.name, n_in, n_out, exact, cost(m, n_in, n_out))
 

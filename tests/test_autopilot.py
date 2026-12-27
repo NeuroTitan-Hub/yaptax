@@ -181,13 +181,9 @@ async def test_check_budget_is_respected(tmp_path):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("extra", [
-    {"tools": [{"type": "function", "function": {"name": "f"}}]},
-    {"response_format": {"type": "json_object"}},
-])
-async def test_tools_and_formats_stay_on_the_baseline_and_out_of_the_numbers(tmp_path, extra):
-    app, store, _, _ = make(tmp_path, policy(exposure=1.0))
-    assert set(await send(app, 3, **extra)) == {"qwen"}
+async def test_fixed_formats_stay_on_the_baseline_and_out_of_the_numbers(tmp_path):
+    app, store, _, _ = make(tmp_path, policy(exposure=1.0))      # chats with tools: see test_autopilot_tools.py
+    assert set(await send(app, 3, response_format={"type": "json_object"})) == {"qwen"}
     assert store.ap_export()["cells"] == []
 
 
