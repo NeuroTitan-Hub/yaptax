@@ -29,9 +29,10 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 
 from .. import __version__, slim as slimmer
-from . import anthropic_adapter, engine
-from .autopilot import Assignment, Autopilot, http_caller
+from . import anthropic_adapter, engine, toolcalls
+from .autopilot import Assignment, Autopilot, http_caller, shown
 from .config import Config, Model
+from .quality import Reply
 from .store import Store
 
 AUTO = {"yaptax-auto", "auto"}
@@ -43,6 +44,12 @@ def _headers(m: Model) -> dict:
     if key:
         h["Authorization"] = f"Bearer {key}"
     return h
+
+
+def _next(status: int, ap: Assignment | None) -> bool:
+    """Try the baseline after this error? Always when autopilot picked the model: the user did not ask for it. When your
+    own rules picked it, a rejected request or a wrong key is something you need to see."""
+    return ap is not None or status not in (400, 401, 403, 404, 422)
 
 
 def _error(status: int, message: str) -> JSONResponse:
@@ -78,7 +85,7 @@ def create_app(cfg: Config, store: Store | None = None, transport: httpx.AsyncBa
 
     def log(d: engine.Decision, pinned: bool, status: int, usage: dict | None, started: float, fell_back: bool,
             answer_text: str = "", ap: Assignment | None = None, body: dict | None = None,
-            shown: str | None = None) -> engine.Outcome | None:
+            answer: Reply | None = None) -> engine.Outcome | None:
         if status >= 400:
             store.record(lang=d.lang, lang_source=d.lang_source, model=d.chosen.name, baseline=cfg.baseline,
                          pinned=int(pinned), prompt_tokens=0, completion_tokens=0, usage_reported=0, cost=0.0,
@@ -99,7 +106,7 @@ def create_app(cfg: Config, store: Store | None = None, transport: httpx.AsyncBa
                      latency_ms=int((time.time() - started) * 1000), status=200, fell_back=int(fell_back))
         if ap is not None:
             pilot.record(ap, d, o.cost)
-            pilot.after(ap, body or {}, d.chosen.name, shown, o.cost)
+            pilot.after(ap, body or {}, d.chosen.name, answer, o.cost)
         return o
 
     @app.get("/health")
@@ -146,7 +153,7 @@ def create_app(cfg: Config, store: Store | None = None, transport: httpx.AsyncBa
                              - engine.count_tokens(engine.message_text(slimmed), "o200k", "eng_Latn")[0])
             messages = slimmed
             body = {**body, "messages": slimmed}
-        d = engine.decide(cfg, messages, request.headers.get("x-yaptax-lang"))
+        d = engine.decide(cfg, messages, request.headers.get("x-yaptax-lang"), *toolcalls.overhead(body))
         pinned = requested not in AUTO
         ap: Assignment | None = None
         if pinned:
@@ -174,12 +181,12 @@ def create_app(cfg: Config, store: Store | None = None, transport: httpx.AsyncBa
                     return _error(500, "Claude models need: pip install 'yaptax[claude]'")
                 if status >= 400:
                     log(attempt, pinned, status, None, started, i > 0)
-                    if i + 1 < len(tries) and status not in (400, 401, 403, 404, 422):
+                    if i + 1 < len(tries) and _next(status, ap):
                         continue
                     return JSONResponse(data, status_code=status, headers={"x-yaptax-model": attempt.chosen.name,
                                                                            "x-yaptax-lang": attempt.lang, **extra})
                 o = log(attempt, pinned, 200, data.get("usage"), started, i > 0, _answer_text(data),
-                        ap, body, _shown_text(data))
+                        ap, body, _reply(data))
                 return JSONResponse(data, status_code=200, headers={
                     "x-yaptax-model": attempt.chosen.name, "x-yaptax-lang": attempt.lang,
                     "x-yaptax-saved-usd": f"{o.saved:.8f}" if o else "0", **extra})
@@ -195,14 +202,14 @@ def create_app(cfg: Config, store: Store | None = None, transport: httpx.AsyncBa
             last = r
             if r.status_code >= 400:
                 log(attempt, pinned, r.status_code, None, started, i > 0)
-                if i + 1 < len(tries) and r.status_code not in (400, 401, 403, 404, 422):
+                if i + 1 < len(tries) and _next(r.status_code, ap):
                     continue
                 return JSONResponse(_safe_json(r), status_code=r.status_code,
                                     headers={"x-yaptax-model": attempt.chosen.name, "x-yaptax-lang": attempt.lang})
             data = _safe_json(r)
             text = _answer_text(data)
             o = log(attempt, pinned, 200, data.get("usage") if isinstance(data, dict) else None, started, i > 0, text,
-                    ap, body, _shown_text(data))
+                    ap, body, _reply(data))
             headers = {"x-yaptax-model": attempt.chosen.name, "x-yaptax-lang": attempt.lang,
                        "x-yaptax-saved-usd": f"{o.saved:.8f}" if o else "0", **extra}
             return JSONResponse(data, status_code=200, headers=headers)
@@ -218,15 +225,23 @@ def create_app(cfg: Config, store: Store | None = None, transport: httpx.AsyncBa
                 except ImportError:
                     return _error(500, "Claude models need: pip install 'yaptax[claude]'")
 
-                async def cgen(c=c, params=params, attempt=attempt, fell_back=i > 0):
-                    sink: dict = {}
+                sink: dict = {}
+                pieces = anthropic_adapter.stream(c, params, attempt.chosen.name, sink)
+                head = await anext(pieces)
+                if "failed" in sink and i + 1 < len(tries) and _next(sink["failed"], ap):
+                    await pieces.aclose()
+                    log(attempt, pinned, sink["failed"], None, started, i > 0)
+                    continue
+
+                async def cgen(head=head, pieces=pieces, sink=sink, attempt=attempt, fell_back=i > 0):
                     try:
-                        async for piece in anthropic_adapter.stream(c, params, attempt.chosen.name, sink):
+                        yield head
+                        async for piece in pieces:
                             yield piece
                     finally:
                         log(attempt, pinned, 200 if "usage" in sink else 502, sink.get("usage"), started,
                             fell_back, sink.get("text", ""), ap, body,
-                            sink.get("text", "") if "usage" in sink else None)
+                            Reply(sink["text"], calls=sink["calls"]) if "usage" in sink else None)
 
                 return StreamingResponse(cgen(), media_type="text/event-stream",
                                          headers={"x-yaptax-model": attempt.chosen.name, "x-yaptax-lang": attempt.lang})
@@ -245,12 +260,12 @@ def create_app(cfg: Config, store: Store | None = None, transport: httpx.AsyncBa
                 content = await r.aread()
                 await r.aclose()
                 log(attempt, pinned, r.status_code, None, started, i > 0)
-                if i + 1 < len(tries) and r.status_code not in (400, 401, 403, 404, 422):
+                if i + 1 < len(tries) and _next(r.status_code, ap):
                     continue
                 return JSONResponse(_safe_json_bytes(content), status_code=r.status_code)
 
             async def gen(r=r, attempt=attempt, fell_back=i > 0):
-                usage, parts, shown, whole = None, [], [], False
+                usage, parts, text, calls, whole = None, [], [], toolcalls.Collector(), False
                 try:
                     async for line in r.aiter_lines():
                         if line.startswith("data:"):
@@ -262,18 +277,19 @@ def create_app(cfg: Config, store: Store | None = None, transport: httpx.AsyncBa
                                     usage = obj.get("usage") or usage
                                     for ch in obj.get("choices") or []:
                                         delta = ch.get("delta") or {}
+                                        calls.add(delta.get("tool_calls"))
                                         for k in ("content", "reasoning", "reasoning_content"):
                                             if isinstance(delta.get(k), str):
                                                 parts.append(delta[k])
                                                 if k == "content":
-                                                    shown.append(delta[k])
+                                                    text.append(delta[k])
                                 except json.JSONDecodeError:
                                     pass
                         yield (line + "\n").encode("utf-8")
                 finally:
                     await r.aclose()
-                    log(attempt, pinned, 200, usage, started, fell_back, "".join(parts), ap, body,
-                        "".join(shown) if whole else None)
+                    log(attempt, pinned, 200, usage, started, fell_back, _with_calls(parts, calls.calls), ap, body,
+                        Reply("".join(text), calls=calls.calls) if whole else None)
 
             return StreamingResponse(gen(), media_type="text/event-stream",
                                      headers={"x-yaptax-model": attempt.chosen.name, "x-yaptax-lang": attempt.lang})
@@ -296,12 +312,18 @@ def _safe_json_bytes(b: bytes):
         return {"error": {"message": b[:500].decode("utf-8", "replace"), "type": "upstream_error"}}
 
 
-def _shown_text(data) -> str:
-    """What the user reads: the answer without a thinking model's reasoning."""
-    if not isinstance(data, dict):
-        return ""
-    parts = [(ch.get("message") or {}).get("content") for ch in data.get("choices") or []]
-    return "\n".join(p for p in parts if isinstance(p, str))
+def _reply(data) -> Reply | None:
+    """The answer as the app gets it, to compare. None when there is nothing we can read."""
+    try:
+        text, calls = shown(data)
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return None
+    return Reply(text, calls=calls)
+
+
+def _with_calls(parts: list[str], calls: tuple[toolcalls.Call, ...]) -> str:
+    """Everything billed as output, for when we have to count it ourselves."""
+    return "\n".join(["".join(parts), *(f"{c.name} {c.arguments}" for c in calls)])
 
 
 def _answer_text(data) -> str:
@@ -314,4 +336,5 @@ def _answer_text(data) -> str:
         for k in ("reasoning", "reasoning_content", "content"):
             if isinstance(msg.get(k), str) and msg[k]:
                 out.append(msg[k])
+        out.extend(f"{c.name} {c.arguments}" for c in toolcalls.read(msg))
     return "\n".join(out)

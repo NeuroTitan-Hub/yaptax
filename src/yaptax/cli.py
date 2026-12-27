@@ -378,6 +378,10 @@ def main(argv: list[str] | None = None) -> int:
     pl.add_argument("--exposure", type=float, default=0.0,
                     help="init: share of conversations to switch (default 0: only check answers in the background)")
     pl.add_argument("--check", type=float, default=0.05, help="init: chance to check a request (default %(default)s)")
+    pl.add_argument("--tools", action="store_true",
+                    help="init: for this language's chats with tools, which are checked and switched apart from plain "
+                         "ones; demo: show chats with tools")
+    pl.add_argument("--add", action="store_true", help="init: keep what is already in the --out file")
     pl.add_argument("--out", help="write here instead of printing")
 
     q = sub.add_parser("quality", help="check that cheaper models answer as well, per language, and write router rules")
@@ -637,7 +641,7 @@ def _autopilot_cmd(args) -> int:
     if args.action == "demo":
         from .router import autopilot_demo
 
-        print("\n" + proof.receipt(autopilot_demo.run()))
+        print("\n" + proof.receipt(autopilot_demo.run(tools=args.tools)))
         return 0
     try:
         if args.action == "prove" and args.files:
@@ -648,19 +652,35 @@ def _autopilot_cmd(args) -> int:
                 return 2
             cfg = rconfig.load(args.config)
             if args.action == "init":
-                if bool(args.lang) != bool(args.model):
+                if bool(args.lang) != bool(args.model) or (args.tools and not args.lang):
                     print("yaptax: init needs --lang and --model together, for example --lang hi --model deepseek-v3",
                           file=sys.stderr)
                     return 2
                 counts = {"schema": 1, "id": "local", "baseline": cfg.baseline, "languages": {}}
+                old = {}
+                if args.add and not args.out:
+                    print("yaptax: --add needs --out, the policy file to add to", file=sys.stderr)
+                    return 2
+                if args.out and Path(args.out).exists():
+                    try:
+                        old = autopilot.kept(args.out, cfg)
+                    except ValueError:
+                        if args.add:         # without --add the file is replaced anyway
+                            raise
+                if args.add:
+                    counts["languages"] = dict(old)
                 if args.lang:
-                    counts["languages"][index.resolve(args.lang).code] = {
+                    counts["languages"][index.resolve(args.lang).code + (proof.WITH_TOOLS if args.tools else "")] = {
                         "model": args.model, "exposure": args.exposure, "check": args.check,
-                        "stop": [[5, 1], [10, 5], [20, 13], [40, 30]]}
+                        "stop": autopilot.STOP_TOOLS if args.tools else autopilot.STOP}
                 notes = autopilot.parse_policy(counts, cfg).notes
                 if notes:
                     print(f"yaptax: {'; '.join(notes)}", file=sys.stderr)
                     return 2
+                lost = sorted(set(old) - set(counts["languages"]))
+                if lost:
+                    print(f"yaptax: {args.out} no longer has {', '.join(lost)}. Use --add to keep what is there.",
+                          file=sys.stderr)
             else:
                 if not Path(cfg.database).exists():
                     print(f"yaptax: no router database at {cfg.database}. Run the router first.", file=sys.stderr)

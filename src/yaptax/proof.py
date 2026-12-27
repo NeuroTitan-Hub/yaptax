@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 ALPHA = 0.05
 MIN_UNITS = 100      # fewer conversations than this in either group: no claim for that part
 TUNED_FOR = 5000     # conversations at which the range is tightest; it stays valid at any size
+WITH_TOOLS = "+tools"  # chats with tools are counted apart from plain ones: "hin_Deva" and "hin_Deva+tools"
 
 
 @dataclass(frozen=True)
@@ -176,15 +177,23 @@ def _usd(v: float) -> str:
     return ("-" if v < 0 else "") + "$" + s
 
 
+def label(key: str) -> str:
+    """"hin_Deva+tools" -> "Hindi, with tools"."""
+    from . import index
+
+    code = key.removesuffix(WITH_TOOLS)
+    lang = index.languages().get(code)
+    return (lang.name if lang else code) + (", with tools" if key != code else "")
+
+
 def receipt(counts: dict) -> str:
     """A savings receipt in markdown. Anyone with the same counts gets the same receipt."""
     import hashlib
     import json
     import time
 
-    from . import __version__, index
+    from . import __version__
 
-    names = {c: x.name for c, x in index.languages().items()}
     p = prove(counts)
     L = ["# Savings receipt", ""]
     if counts.get("first") and counts.get("last"):
@@ -213,7 +222,7 @@ def receipt(counts: dict) -> str:
         q = [c for c in counts.get("checks", []) if c["lang"] == lg and c["model"] == m]
         judged, good = sum(c["judged"] for c in q), sum(c["good"] for c in q)
         ok = [x for x in xs if x.enough]
-        L.append(f"| {names.get(lg, lg)} | {m} | {sum(x.treated for x in xs):,} | {sum(x.held for x in xs):,} | "
+        L.append(f"| {label(lg)} | {m} | {sum(x.treated for x in xs):,} | {sum(x.held for x in xs):,} | "
                  + (_usd(sum(x.saving for x in ok)) if ok else "too few yet")
                  + f" | {judged:,} | {f'{good / judged:.0%}' if judged else 'n/a'} |")
     core = {k: counts.get(k) for k in ("baseline", "first", "last", "cells", "checks")}

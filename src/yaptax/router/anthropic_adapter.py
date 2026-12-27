@@ -16,6 +16,8 @@ import time
 import uuid
 from typing import Any, AsyncIterator
 
+from .toolcalls import Collector
+
 DEFAULT_MAX_TOKENS = 16000
 FINISH = {"end_turn": "stop", "stop_sequence": "stop", "max_tokens": "length", "tool_use": "tool_calls",
           "refusal": "content_filter", "pause_turn": "stop"}
@@ -111,6 +113,8 @@ def to_anthropic(body: dict, upstream: str, prompt_cache: bool = False) -> dict:
             params["tool_choice"] = {"type": "any"}
         elif isinstance(choice, dict) and (choice.get("function") or {}).get("name"):
             params["tool_choice"] = {"type": "tool", "name": choice["function"]["name"]}
+        if body.get("parallel_tool_calls") is False and choice != "none":
+            params["tool_choice"] = {**params.get("tool_choice", {"type": "auto"}), "disable_parallel_tool_use": True}
     effort = EFFORT.get(str(body.get("reasoning_effort") or "").lower())
     if effort:
         params["output_config"] = {"effort": effort}
@@ -177,36 +181,45 @@ def _chunk(cid: str, model_name: str, delta: dict, finish: str | None = None, us
 
 
 async def stream(client: Any, params: dict, model_name: str, sink: dict) -> AsyncIterator[bytes]:
-    """Stream Claude's answer as OpenAI chunks. Fills sink["usage"] and sink["text"] for the router's log."""
+    """Stream Claude's answer as OpenAI chunks. Fills sink["usage"], sink["text"] and sink["calls"] for the router's log.
+    Nothing is sent before Claude accepts the request: if it does not, sink["failed"] is the status and the first piece
+    is the error."""
     cid = f"chatcmpl-{uuid.uuid4().hex}"
     parts: list[str] = []
     tool_index: dict[int, int] = {}
-    yield _chunk(cid, model_name, {"role": "assistant", "content": ""})
+    calls = Collector()
+    opened = False
     try:
         async with client.messages.stream(**params) as s:
+            opened = True
+            yield _chunk(cid, model_name, {"role": "assistant", "content": ""})
             async for ev in s:
                 kind = getattr(ev, "type", None)
                 if kind == "content_block_start" and getattr(ev.content_block, "type", None) == "tool_use":
                     i = tool_index.setdefault(ev.index, len(tool_index))
-                    yield _chunk(cid, model_name, {"tool_calls": [{"index": i, "id": ev.content_block.id,
-                                                                   "type": "function", "function": {
-                                                                       "name": ev.content_block.name,
-                                                                       "arguments": ""}}]})
+                    delta = {"tool_calls": [{"index": i, "id": ev.content_block.id, "type": "function",
+                                             "function": {"name": ev.content_block.name, "arguments": ""}}]}
+                    calls.add(delta["tool_calls"])
+                    yield _chunk(cid, model_name, delta)
                 elif kind == "content_block_delta":
                     dt = getattr(ev.delta, "type", None)
                     if dt == "text_delta":
                         parts.append(ev.delta.text)
                         yield _chunk(cid, model_name, {"content": ev.delta.text})
                     elif dt == "input_json_delta" and ev.index in tool_index:
-                        yield _chunk(cid, model_name, {"tool_calls": [{"index": tool_index[ev.index], "function": {
-                            "arguments": ev.delta.partial_json}}]})
+                        delta = {"tool_calls": [{"index": tool_index[ev.index],
+                                                 "function": {"arguments": ev.delta.partial_json}}]}
+                        calls.add(delta["tool_calls"])
+                        yield _chunk(cid, model_name, delta)
             final = await s.get_final_message()
         usage = _usage(final.usage)
-        sink["usage"], sink["text"] = usage, "".join(parts)
+        sink["usage"], sink["text"], sink["calls"] = usage, "".join(parts), calls.calls
         yield _chunk(cid, model_name, {}, FINISH.get(final.stop_reason, "stop"))
         yield _chunk(cid, model_name, {}, usage=usage)
     except Exception as e:  # noqa: BLE001 - report mid-stream failures in-band, as OpenAI-style errors
         sink["text"] = "".join(parts)
-        _, body = error_body(e)
+        status, body = error_body(e)
+        if not opened:
+            sink["failed"] = status
         yield f"data: {json.dumps(body, ensure_ascii=False)}\n\n".encode("utf-8")
     yield b"data: [DONE]\n\n"
