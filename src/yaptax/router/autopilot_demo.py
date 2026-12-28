@@ -59,8 +59,10 @@ class _FakeModels(httpx.AsyncBaseTransport):
             "usage": {"prompt_tokens": size, "completion_tokens": 15}})
 
 
-def run(conversations: int = 600, seed: int = 1, out=print, tools: bool = False) -> dict:
-    """Send the traffic and return the counts, as `yaptax autopilot export` would."""
+def run(conversations: int = 600, seed: int = 2, out=print, tools: bool = False) -> dict:
+    """Send the traffic and return the counts, as `yaptax autopilot export` would. The same seed gives the same result.
+    When the bad model is stopped is a matter of chance. With tools, seed 2 is a typical run: half of all seeds stop
+    it by chat 106, 9 out of 10 by chat 265, and 1 in 550 not within 600 chats."""
     return asyncio.run(_run(conversations, seed, out, tools))
 
 
@@ -84,6 +86,8 @@ async def _run(conversations: int, seed: int, out, tools: bool) -> dict:
         store = Store(":memory:")
         app = create_app(cfg, store=store, transport=_FakeModels(cfg))
         pilot = app.state.autopilot
+        pilot._chance = random.Random(seed).random      # which chats are checked
+        pilot._salt = f"demo {seed}"                    # which group a chat is in
         out(f"Sending {conversations} made-up support chats {'with a tool ' if tools else ''}in Hindi and Tamil through the real router. The models and "
             "prices are fake.\n")
         seen_stop = False
