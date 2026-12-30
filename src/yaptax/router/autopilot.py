@@ -6,7 +6,8 @@ The router reads a small policy file. For each language it names one model to wo
     check     the chance that a request's answer is also produced by the other model and compared by a judge, at
               most once per conversation. This happens after the user has their answer, so nobody waits for it.
     stop      a table of [checks, good answers]: at that many checks with that few good answers, the language
-              goes back to the baseline at once, without waiting for a new policy.
+              goes back to the baseline at once, without waiting for a new policy. Left out, it is the standard
+              table below. An empty table switches the stop off.
 
 You can write the policy by hand (`yaptax autopilot init`), or have it planned for you.
 
@@ -117,7 +118,7 @@ def parse_policy(d: dict, cfg: Config, written: float = 0.0) -> Policy:
         if name not in {m.name for m in cfg.allowed(lang)}:
             notes.append(f"{code}: your config does not allow {name!r} here, ignored")
             continue
-        stop = tuple((int(n), int(k)) for n, k in e.get("stop", ()))
+        stop = tuple((int(n), int(k)) for n, k in e.get("stop", STOP if lang == code else STOP_TOOLS))
         langs[code] = Entry(name, _share(e.get("exposure", 0), f"{code}.exposure"),
                             _share(e.get("check", 0), f"{code}.check"), stop, int(e.get("round", 0)),
                             float(e["based_on"]) if e.get("based_on") is not None else None)
@@ -175,6 +176,7 @@ class Autopilot:
         self._mtime: float | None = None
         self._looked = 0.0
         self._salt = store.ap_salt()
+        self._chance = random.random            # the demo puts its own dice here, so that every run is the same
         self._halted = store.ap_halts()
         self._call = call                       # async (Model, messages, body) -> quality.Reply
         self._tasks: set[asyncio.Task] = set()
@@ -250,7 +252,7 @@ class Autopilot:
     def after(self, a: Assignment | None, body: dict, served: str, shown: quality.Reply | None, cost: float) -> None:
         """Maybe compare this answer with the other model's, in the background. `shown` is None when the user left
         before the answer was complete: half an answer can not be compared."""
-        if a is None or shown is None or not a.model or not self.cfg.judge or random.random() >= a.check:
+        if a is None or shown is None or not a.model or not self.cfg.judge or self._chance() >= a.check:
             return
         if (len(self._tasks) >= MAX_PARALLEL_CHECKS or not self.store.ap_can_afford(self.cfg.max_check_share)
                 or not self.store.ap_claim_check(a)):

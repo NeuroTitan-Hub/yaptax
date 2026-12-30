@@ -141,7 +141,7 @@ async def test_one_check_per_conversation(tmp_path):
     ("TIE", "", 6, 0),                       # no answer
 ])
 async def test_what_counts_as_a_good_answer(tmp_path, vote, candidate, judged, good):
-    app, store, _, _ = make(tmp_path, policy(exposure=0.0, check=1.0), {"vote": vote, "candidate": candidate})
+    app, store, _, _ = make(tmp_path, policy(exposure=0.0, check=1.0, stop=[]), {"vote": vote, "candidate": candidate})
     await send(app, 6)
     c = store.ap_export()["checks"][0]
     assert (c["judged"], c["good"]) == (judged, good)
@@ -168,6 +168,26 @@ async def test_bad_answers_stop_the_model_at_once_and_a_newer_policy_can_retry(t
     f.write_text(json.dumps({**stale, "based_on": time.time() + 1}), encoding="utf-8")
     os.utime(f)
     assert not autopilot.Autopilot(cfg, store)._stopped(HIN, autopilot.Entry("gpt"))
+
+
+@pytest.mark.anyio
+async def test_a_policy_without_a_stop_rule_still_stops_a_bad_model(tmp_path):
+    app, store, _, _ = make(tmp_path, policy(exposure=1.0, check=1.0), {"vote": "A"})
+    got = await send(app, 40)
+    assert store.ap_export()["halts"][0]["model"] == "gpt" and got[-1] == "qwen"
+
+
+def test_the_stop_rule_when_it_is_missing_empty_or_given(tmp_path):
+    cfg = config.from_dict(cfg_dict(tmp_path, policy()))
+    tools = HIN + proof.WITH_TOOLS
+
+    def stop(lang, **e):
+        d = {"schema": 1, "languages": {lang: {"model": "gpt", "check": 0.1, **e}}}
+        return autopilot.parse_policy(d, cfg).languages[lang].stop
+
+    assert stop(HIN) == autopilot.STOP and stop(tools) == autopilot.STOP_TOOLS
+    assert stop(HIN, stop=[]) == () and stop(tools, stop=[]) == ()      # switched off on purpose
+    assert stop(HIN, stop=[[7, 3]]) == ((7, 3),)
 
 
 @pytest.mark.anyio
@@ -360,6 +380,17 @@ def test_adjusting_for_the_expected_cost_sharpens_the_range():
 
 def test_width_is_wider_than_an_ordinary_interval_and_finite():
     assert all(math.isfinite(proof.width(n)) and proof.width(n) > 2.8 for n in (200, 5000, 10**6))
+
+
+@pytest.mark.parametrize("tools", [False, True])
+def test_the_demo_gives_the_same_result_every_time(tools):
+    from yaptax.router import autopilot_demo
+
+    def counts(seed):
+        c = autopilot_demo.run(conversations=90, seed=seed, out=lambda _: None, tools=tools)
+        return [c["cells"], c["checks"], [h["model"] for h in c["halts"]]]
+
+    assert counts(5) == counts(5) != counts(6)
 
 
 def test_the_demo_stops_the_broken_model_and_proves_the_good_one(capsys):
